@@ -36,6 +36,8 @@ type DriverInfo struct {
 	GPUMode         string           `json:"gpu_mode"`  // "", virgl, sriov, render
 	GPUSlots        int              `json:"gpu_slots"` // -1 = shared (unlimited)
 	GPUFamilies     []string         `json:"gpu_families"`
+	// PasswordReset: the driver can change passwords of running devices.
+	PasswordReset bool `json:"password_reset"`
 }
 
 // PhysicalDevice is a phone attached to a usb-phone node.

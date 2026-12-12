@@ -54,10 +54,14 @@ type Device struct {
 	TTLHours       int
 	ExpiresAt      *time.Time
 	Revision       int64
-	Deleting       bool
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	Services       []Service
+	// Password reset: wanted revision, revision active in the device, error.
+	PasswordRevision        int64
+	PasswordAppliedRevision int64
+	PasswordError           string
+	Deleting                bool
+	CreatedAt               time.Time
+	UpdatedAt               time.Time
+	Services                []Service
 }
 
 // Service returns the named service or nil.
@@ -75,6 +79,7 @@ const deviceSelect = `SELECT d.id, d.owner_id, u.username, coalesce(d.node_id::t
 	d.state, d.ready, d.status_message, d.internal_ip, d.storage_used_mb, d.exposure, d.allowlist, d.license_mode,
 	coalesce(l.pool, ''), d.license_key_enc, d.username, d.password_enc, d.ssh_keys, d.params, d.ttl_hours, d.expires_at,
 	d.revision, d.deleting, d.created_at, d.updated_at, d.adb_keys, d.network_policy, d.gpu, d.memory_used_mb, d.cpu_used_percent, d.usage_at,
+	d.password_revision, d.password_applied_revision, d.password_error,
 	coalesce((SELECT json_agg(json_build_array(s.name, s.internal_port, s.public_port) ORDER BY s.public_port)
 	          FROM device_services s WHERE s.device_id = d.id), '[]')
 	FROM devices d JOIN users u ON u.id = d.owner_id LEFT JOIN license_leases l ON l.device_id = d.id`
@@ -86,7 +91,8 @@ func scanDevice(row interface{ Scan(...any) error }) (*Device, error) {
 		&d.TemplateFamily, &d.TemplateSpec, &d.Name, &d.Hostname, &d.Res.VCPUs, &d.Res.CPUCapPercent, &d.Res.RAMMB, &d.Res.StorageGB, &d.Power,
 		&d.State, &d.Ready, &d.StatusMessage, &d.InternalIP, &d.StorageUsedMB, &d.Exposure, &d.Allowlist, &d.LicenseMode,
 		&d.LicensePool, &d.LicenseKeyEnc, &d.Username, &d.PasswordEnc, &d.SSHKeys, &d.Params, &d.TTLHours, &d.ExpiresAt,
-		&d.Revision, &d.Deleting, &d.CreatedAt, &d.UpdatedAt, &d.ADBKeys, &d.NetworkPolicy, &d.GPU, &d.MemoryUsedMB, &d.CPUUsedPercent, &d.UsageAt, &svcs)
+		&d.Revision, &d.Deleting, &d.CreatedAt, &d.UpdatedAt, &d.ADBKeys, &d.NetworkPolicy, &d.GPU, &d.MemoryUsedMB, &d.CPUUsedPercent, &d.UsageAt,
+		&d.PasswordRevision, &d.PasswordAppliedRevision, &d.PasswordError, &svcs)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -231,14 +237,17 @@ type DeviceStatus struct {
 	StorageUsedMB  int64
 	MemoryUsedMB   int64
 	CPUUsedPercent float64
+	// PasswordRevision is the password revision active in the device.
+	PasswordRevision int64
+	PasswordError    string
 }
 
 // UpdateDeviceStatus stores the agent-reported status. It returns false if
 // the device doesn't exist (any more).
 func (s *Store) UpdateDeviceStatus(ctx context.Context, id string, st DeviceStatus) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE devices SET state=$2, ready=$3, status_message=$4, internal_ip=$5, storage_used_mb=$6,
-		memory_used_mb=$7, cpu_used_percent=$8, usage_at=now(), updated_at=now() WHERE id=$1`,
-		id, st.State, st.Ready, st.Message, st.InternalIP, st.StorageUsedMB, st.MemoryUsedMB, st.CPUUsedPercent)
+		memory_used_mb=$7, cpu_used_percent=$8, usage_at=now(), password_applied_revision=$9, password_error=$10, updated_at=now() WHERE id=$1`,
+		id, st.State, st.Ready, st.Message, st.InternalIP, st.StorageUsedMB, st.MemoryUsedMB, st.CPUUsedPercent, st.PasswordRevision, st.PasswordError)
 	if err != nil {
 		return false, err
 	}
@@ -278,6 +287,20 @@ func (s *Store) UpdateDevice(ctx context.Context, id string, u DeviceUpdate) err
 	_, err = s.pool.Exec(ctx, `UPDATE devices SET name=$2, power=$3, ttl_hours=$4, expires_at=$5, allowlist=$6,
 		revision=revision+1, updated_at=now() WHERE id=$1`, id, d.Name, d.Power, d.TTLHours, d.ExpiresAt, d.Allowlist)
 	return mapErr(err)
+}
+
+// ResetPassword stores a new (encrypted) device password and bumps the
+// password revision and the spec revision.
+func (s *Store) ResetPassword(ctx context.Context, id, passwordEnc string) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE devices SET password_enc=$2, password_revision=password_revision+1, password_error='',
+		revision=revision+1, updated_at=now() WHERE id=$1 AND NOT deleting`, id, passwordEnc)
+	if err != nil {
+		return mapErr(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // MarkDeleting flags a device for deletion.

@@ -79,6 +79,20 @@ type DeviceView struct {
 	GPU           bool              `json:"gpu"`
 	// Usage is what the device measurably uses (resources is what it reserves).
 	Usage DeviceUsage `json:"usage"`
+	// PasswordReset tells whether the password can be reset and whether the
+	// last reset is still being applied to the device.
+	PasswordReset PasswordResetView `json:"password_reset"`
+}
+
+// PasswordResetView is the password reset state of a device.
+type PasswordResetView struct {
+	// Supported: POST /api/devices/{id}/reset-password works for this device.
+	Supported bool `json:"supported"`
+	// Pending: the device doesn't use the shown password yet (the node
+	// applies it while the device runs).
+	Pending bool `json:"pending"`
+	// Error: why applying the shown password failed (the node retries).
+	Error string `json:"error,omitempty"`
 }
 
 // DeviceUsage is the measured usage of a device, reported by its node
@@ -96,6 +110,7 @@ type nodeInfo struct {
 	address string
 	online  bool
 	cores   int
+	caps    model.NodeCapabilities
 }
 
 func (s *Service) nodeIndex(ctx context.Context) map[string]nodeInfo {
@@ -105,7 +120,8 @@ func (s *Service) nodeIndex(ctx context.Context) map[string]nodeInfo {
 		return out
 	}
 	for _, n := range nodes {
-		out[n.ID] = nodeInfo{name: n.Name, address: n.Address, online: s.link.Online(n.ID), cores: parseCaps(n.Capabilities).HostCores}
+		c := parseCaps(n.Capabilities)
+		out[n.ID] = nodeInfo{name: n.Name, address: n.Address, online: s.link.Online(n.ID), cores: c.HostCores, caps: c}
 	}
 	return out
 }
@@ -140,7 +156,11 @@ func (s *Service) viewWith(d *store.Device, nodes map[string]nodeInfo) *DeviceVi
 			v.Usage.CPUCores = math.Round(d.CPUUsedPercent*float64(n.cores)) / 100
 		}
 	}
+	if d.PasswordRevision != d.PasswordAppliedRevision {
+		v.PasswordReset.Pending, v.PasswordReset.Error = true, d.PasswordError
+	}
 	if n, ok := nodes[d.NodeID]; ok {
+		v.PasswordReset.Supported = !d.Deleting && hasCredentials(d) && driverResets(n.caps, d.Driver)
 		v.Node = &Ref{ID: d.NodeID, Name: n.name}
 		if !n.online && !d.Deleting {
 			v.State = "offline"

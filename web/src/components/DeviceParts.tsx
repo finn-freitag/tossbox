@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Download, ExternalLink, Loader2, Trash2 } from 'lucide-react'
+import { Download, ExternalLink, KeyRound, Loader2, Trash2 } from 'lucide-react'
 import { api, downloadUrl } from '../api/client'
-import { useDeleteDevice, useInfo, usePatchDevice } from '../api/hooks'
+import { useDeleteDevice, useInfo, usePatchDevice, useResetDevicePassword } from '../api/hooks'
 import type { Device, DeviceService } from '../api/types'
 import { errorMessage, fmtMB, fmtCountdown, serviceLabel } from '../util'
 import { Confirm, CopyButton, Secret, Switch, useToast } from './ui'
@@ -61,6 +61,62 @@ function ServiceRow({ s, exposure }: { s: DeviceService; exposure: Device['expos
         <span className="service-cred">
           <Secret value={s.password} />
         </span>
+      )}
+    </div>
+  )
+}
+
+/** Reset button and progress of applying a new device password. */
+export function PasswordReset({ device }: { device: Device }) {
+  const reset = useResetDevicePassword()
+  const toast = useToast()
+  const [confirm, setConfirm] = useState(false)
+  const pr = device.password_reset
+  if (!device.services.some((s) => s.password) || !pr) return null
+  const browser = device.template.family === 'browser'
+  return (
+    <div className="password-reset">
+      {pr.pending && !pr.error && (
+        <p className="small muted row gap-xs">
+          <Loader2 size={14} className="spin" />
+          {device.state === 'running' ? 'Applying the new password to the device…' : 'The new password is applied when the device runs.'}
+        </p>
+      )}
+      {pr.pending && pr.error && (
+        <p className="small text-error">The node couldn't apply the new password yet (it keeps retrying): {pr.error}</p>
+      )}
+      {pr.supported && (
+        <button className="btn btn-sm" onClick={() => setConfirm(true)} disabled={reset.isPending || device.state === 'destroying'}>
+          <KeyRound size={14} /> Reset password
+        </button>
+      )}
+      {confirm && (
+        <Confirm
+          title="Reset password?"
+          confirmLabel="Reset password"
+          busy={reset.isPending}
+          text={
+            <>
+              <strong>{device.name}</strong> gets a new random password for{' '}
+              {device.services
+                .filter((s) => s.password)
+                .map((s) => serviceLabel[s.name] ?? s.name)
+                .join(', ')}
+              . The current password stops working.
+              {browser && ' The browser restarts, so its open tabs and session are lost.'}
+            </>
+          }
+          onClose={() => setConfirm(false)}
+          onConfirm={() =>
+            reset.mutate(device.id, {
+              onSuccess: () => {
+                toast('New password set')
+                setConfirm(false)
+              },
+              onError: (e) => toast(errorMessage(e), 'error'),
+            })
+          }
+        />
       )}
     </div>
   )

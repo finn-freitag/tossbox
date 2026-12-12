@@ -63,6 +63,14 @@ export function usePatchDevice() {
   })
 }
 
+export function useResetDevicePassword() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => api.resetDevicePassword(id),
+    onSuccess: (d) => upsertDevice(qc, d),
+  })
+}
+
 export function useDeleteDevice() {
   const qc = useQueryClient()
   return useMutation({

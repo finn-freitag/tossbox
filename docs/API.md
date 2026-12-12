@@ -222,12 +222,14 @@ Everything the create-device form needs in one call.
   "params": {},
   "network_policy": "internet",
   "gpu": false,
-  "usage": { "memory_used_mb": 1536, "storage_used_mb": 2048, "cpu_percent": 12.5, "cpu_cores": 1, "updated_at": "..." }
+  "usage": { "memory_used_mb": 1536, "storage_used_mb": 2048, "cpu_percent": 12.5, "cpu_cores": 1, "updated_at": "..." },
+  "password_reset": { "supported": true, "pending": false }
 }
 ```
 - `power`: desired power, `"running" | "stopped"` (the on/off switch).
 - `state`: actual state reported by the node: `pending | provisioning | running | stopping | stopped | destroying | destroyed | failed`. `"offline"` when the node is disconnected.
 - `services[].password`: plaintext (decrypted for the owner and admins only). License user keys are never returned.
+- `password_reset`: `supported` = `POST .../reset-password` works for this device (its node's driver can change passwords of running devices). `pending` = the shown password isn't active in the device yet; the node applies it once the device runs. `error` = why applying it failed (the node keeps retrying).
 
 ### `GET /api/devices`
 Own devices; admins get all devices, and can filter with `?owner=<user id>` or `?all=false`. → `[Device]`.
@@ -279,6 +281,9 @@ Any subset of `{"power": "stopped", "name": "...", "ttl_hours": 48, "allowlist":
 
 ### `GET /api/devices/{id}/ssh-config`
 → `text/plain` OpenSSH config snippet (`Host <hostname>` block).
+
+### `POST /api/devices/{id}/reset-password`
+No body. Generates a new random password for the device's user and its SSH/RDP/VNC services → Device (with the new password and `password_reset.pending: true` until the node reports it active). Linux and Windows VMs (libvirt) change it through the QEMU guest agent, containers (lxc) with `chpasswd`; browser devices are restarted (the browser session is lost). `409 conflict` if the device's driver can't do this.
 
 ### `POST /api/devices/{id}/guacamole`
 Optional body `{"service": "rdp"}` (default: rdp, else vnc, else ssh). → `{"url": "https://guacamole.servers.finnfreitag.com/#/?data=..."}`. `404` if Guacamole isn't configured.

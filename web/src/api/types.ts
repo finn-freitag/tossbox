@@ -191,6 +191,8 @@ export interface Device {
   gpu: boolean
   /** Measured usage reported by the node. */
   usage?: { memory_used_mb: number; storage_used_mb: number; cpu_percent: number; cpu_cores: number; updated_at: string | null }
+  /** Password reset: possible for this device; new password not yet active in it; why applying it failed. */
+  password_reset?: { supported: boolean; pending: boolean; error?: string }
 }
 
 export interface CreateDeviceRequest {

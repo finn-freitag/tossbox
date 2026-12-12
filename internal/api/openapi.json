@@ -536,6 +536,23 @@
      "created_at": {
       "type": "string",
       "format": "date-time"
+     },
+     "password_reset": {
+      "type": "object",
+      "properties": {
+       "supported": {
+        "type": "boolean",
+        "description": "POST /api/devices/{id}/reset-password works for this device"
+       },
+       "pending": {
+        "type": "boolean",
+        "description": "the shown password is not active in the device yet"
+       },
+       "error": {
+        "type": "string",
+        "description": "why applying the shown password failed (the node retries)"
+       }
+      }
      }
     }
    },
@@ -1203,6 +1220,44 @@
     "responses": {
      "200": {
       "description": "Text"
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/devices/{id}/reset-password": {
+   "post": {
+    "summary": "Reset the device password (applied to the running device by its node)",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Device with the new password",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Device"
+        }
+       }
+      }
      },
      "default": {
       "description": "Error",

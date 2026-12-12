@@ -204,6 +204,7 @@ type agent struct {
 	stream agentv1.NodeControl_ConnectClient
 	conn   *grpc.ClientConn
 	in     chan *agentv1.DashboardMessage
+	pwRev  int64 // password revision reported in statuses
 }
 
 func enrollAgent(t *testing.T, addr, token string) (*agent, error) {
@@ -253,7 +254,7 @@ func (a *agent) connect(addr string, devices []*agentv1.DeviceStatus) (*agentv1.
 			Limits: &agentv1.NodeLimits{RamMb: 16384, CpuPercent: 70, StorageGb: 300},
 			Drivers: []*agentv1.DriverCapabilities{{Name: "libvirt", Families: []string{"linux", "windows"},
 				Services: []string{"ssh", "rdp", "vnc", "http", "https"}, Healthy: true,
-				NetworkPolicies: []string{"internet", "offline"}, GpuMode: "sriov", GpuSlots: 1},
+				NetworkPolicies: []string{"internet", "offline"}, GpuMode: "sriov", GpuSlots: 1, PasswordReset: true},
 				{Name: "browser", Families: []string{"browser"}, Services: []string{"vnc", "http", "https"}, Healthy: true,
 					NetworkPolicies: []string{"internet", "offline"}}},
 			LicensePools: []*agentv1.LicensePoolInfo{{Name: "win-retail", Type: "retail", Total: 1}},
@@ -301,7 +302,7 @@ func (a *agent) status(id string, st agentv1.DeviceState, ready bool) {
 	a.t.Helper()
 	if err := a.stream.Send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_DeviceStatus{DeviceStatus: &agentv1.DeviceStatus{
 		DeviceId: id, State: st, Ready: ready, InternalIp: "192.168.122.10", Message: "ok",
-		MemoryUsedMb: 1536, StorageUsedMb: 2048, CpuUsedPercent: 12.5,
+		MemoryUsedMb: 1536, StorageUsedMb: 2048, CpuUsedPercent: 12.5, PasswordRevision: a.pwRev,
 	}}}); err != nil {
 		a.t.Fatal(err)
 	}
@@ -471,11 +472,50 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("openapi: %v %d paths", spec.OpenAPI, len(spec.Paths))
 	}
 
+	// --- password reset: new password right away, pending until the agent
+	// reports the new password revision.
+	type pwView struct {
+		Services      []struct{ Password string } `json:"services"`
+		PasswordReset struct {
+			Supported, Pending bool
+			Error              string
+		} `json:"password_reset"`
+	}
+	var pv pwView
+	e.do("GET", "/api/devices/"+dev.ID, nil, &pv)
+	if !pv.PasswordReset.Supported || pv.PasswordReset.Pending {
+		t.Fatalf("password reset before: %+v", pv.PasswordReset)
+	}
+	if code := e.do("POST", "/api/devices/"+dev.ID+"/reset-password", nil, &pv); code != 200 {
+		t.Fatalf("reset password: %d", code)
+	}
+	newPW := pv.Services[0].Password
+	if newPW == ssh.Password || len(newPW) < 20 || !pv.PasswordReset.Pending {
+		t.Fatalf("after reset: %+v", pv)
+	}
+	if p := ag.next().GetApplyDevice().GetDevice(); p.GetPasswordRevision() != 1 || p.GetRevision() != 2 || p.GetServices()[0].GetPassword() != newPW {
+		t.Fatalf("password apply: %v", p)
+	}
+	// Still the old revision (agent hasn't applied it yet): pending.
+	ag.status(dev.ID, agentv1.DeviceState_DEVICE_STATE_RUNNING, true)
+	time.Sleep(200 * time.Millisecond)
+	e.do("GET", "/api/devices/"+dev.ID, nil, &pv)
+	if !pv.PasswordReset.Pending {
+		t.Fatalf("pending lost before the agent applied it: %+v", pv.PasswordReset)
+	}
+	ag.pwRev = 1
+	ag.status(dev.ID, agentv1.DeviceState_DEVICE_STATE_RUNNING, true)
+	eventually(t, "password applied", func() bool {
+		var v pwView
+		e.do("GET", "/api/devices/"+dev.ID, nil, &v)
+		return !v.PasswordReset.Pending && v.Services[0].Password == newPW
+	})
+
 	// --- power off via PATCH -> ApplyDevice with STOPPED
 	if code := e.do("PATCH", "/api/devices/"+dev.ID, map[string]any{"power": "stopped"}, nil); code != 200 {
 		t.Fatalf("patch: %d", code)
 	}
-	if p := ag.next().GetApplyDevice().GetDevice(); p.GetPower() != agentv1.PowerState_POWER_STATE_STOPPED || p.GetRevision() != 2 {
+	if p := ag.next().GetApplyDevice().GetDevice(); p.GetPower() != agentv1.PowerState_POWER_STATE_STOPPED || p.GetRevision() != 3 || p.GetPasswordRevision() != 1 {
 		t.Fatalf("power apply: %v", p)
 	}
 

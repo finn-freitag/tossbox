@@ -110,6 +110,14 @@ func (s *Server) sshConfig(w http.ResponseWriter, r *http.Request) error {
 	return err
 }
 
+func (s *Server) resetDevicePassword(w http.ResponseWriter, r *http.Request) error {
+	d, err := s.core.ResetDevicePassword(r.Context(), principal(r), r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusOK, d)
+}
+
 func (s *Server) guacamole(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		Service string `json:"service"`

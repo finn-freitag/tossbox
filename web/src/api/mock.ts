@@ -208,6 +208,7 @@ function makeDevice(req: CreateDeviceRequest): Device {
     params: req.params ?? {},
     network_policy: req.network_policy ?? 'internet',
     gpu: !!req.gpu,
+    password_reset: { supported: services.some((s) => s.password) && driver !== 'docker-qemu' && driver !== 'android', pending: false },
   }
 }
 
@@ -349,6 +350,25 @@ export async function mockRequest<T>(method: string, fullPath: string, body?: un
     return r(d)
   }
   if ((m = path.match(/^\/devices\/([^/]+)\/guacamole$/))) return r({ url: 'https://guacamole.' + BASE + '/#/?data=mock' })
+  if ((m = path.match(/^\/devices\/([^/]+)\/reset-password$/)) && method === 'POST') {
+    const d = devices.find((x) => x.id === m![1]) ?? notFound()!
+    if (!d.password_reset?.supported)
+      throw new ApiError(409, { error: `the ${d.driver} driver on this device's node cannot change passwords of existing devices`, code: 'conflict' })
+    const password = pw()
+    d.services = d.services.map((s) => (s.password ? { ...s, password } : s))
+    d.password_reset = { supported: true, pending: true }
+    d.updated_at = now()
+    // The node applies it once the device runs.
+    const apply = setInterval(() => {
+      if (!devices.includes(d)) return clearInterval(apply)
+      if (d.state !== 'running' || !d.ready) return
+      d.password_reset = { supported: true, pending: false }
+      d.updated_at = now()
+      emit('device', d)
+      clearInterval(apply)
+    }, 2500)
+    return r(d)
+  }
   if ((m = path.match(/^\/devices\/([^/]+)$/))) {
     const d = devices.find((x) => x.id === m![1]) ?? notFound()!
     if (method === 'GET') return r(d)

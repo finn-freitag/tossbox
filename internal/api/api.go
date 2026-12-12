@@ -93,6 +93,7 @@ func (s *Server) Handler() http.Handler {
 	auth("GET /api/devices/{id}/rdp", s.rdpFile)
 	auth("GET /api/devices/{id}/ssh-config", s.sshConfig)
 	auth("POST /api/devices/{id}/guacamole", s.guacamole)
+	auth("POST /api/devices/{id}/reset-password", s.resetDevicePassword)
 
 	admin("GET /api/nodes", s.listNodes)
 	admin("POST /api/nodes", s.createNode)

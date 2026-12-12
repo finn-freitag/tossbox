@@ -98,6 +98,7 @@ export const api = {
   createDevice: (req: CreateDeviceRequest) => request<Device>('POST', '/devices', req),
   patchDevice: (id: string, req: PatchDeviceRequest) => request<Device>('PATCH', `/devices/${id}`, req),
   deleteDevice: (id: string) => request<void>('DELETE', `/devices/${id}`),
+  resetDevicePassword: (id: string) => request<Device>('POST', `/devices/${id}/reset-password`),
   guacamole: (id: string, service?: string) =>
     request<{ url: string }>('POST', `/devices/${id}/guacamole`, service ? { service } : {}),
 

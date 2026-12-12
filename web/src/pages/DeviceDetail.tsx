@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router'
 import { ArrowLeft, Pencil } from 'lucide-react'
 import { useDevice, usePatchDevice } from '../api/hooks'
 import type { Device } from '../api/types'
-import { DeviceActions, Expiry, PowerSwitch, ServiceRows } from '../components/DeviceParts'
+import { DeviceActions, Expiry, PasswordReset, PowerSwitch, ServiceRows } from '../components/DeviceParts'
 import { ErrorBox, Field, Loading, Modal, OsIcon, StateBadge, useToast } from '../components/ui'
 import { errorMessage, fmtDate, fmtMB } from '../util'
 
@@ -40,6 +40,7 @@ export function DeviceDetailPage() {
         <section className="card section">
           <h2 className="section-title">Connect</h2>
           <ServiceRows device={d} />
+          <PasswordReset device={d} />
           <DeviceActions device={d} onDeleted={() => navigate('/')} />
         </section>
 

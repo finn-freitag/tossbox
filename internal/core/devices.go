@@ -572,6 +572,83 @@ func (s *Service) UpdateDevice(ctx context.Context, p Principal, id string, req 
 	return s.publishDevice(ctx, d), nil
 }
 
+// ResetDevicePassword gives the device a new random password. The node's
+// agent applies it to the running device (user password and remote access
+// services); until it reports success the view's password_reset.pending is
+// true. The new password is shown right away.
+func (s *Service) ResetDevicePassword(ctx context.Context, p Principal, id string) (*DeviceView, error) {
+	d, err := s.GetDevice(ctx, p, id)
+	if err != nil {
+		return nil, err
+	}
+	if d.Deleting {
+		return nil, model.Errf(model.CodeConflict, "device is being deleted")
+	}
+	if !hasCredentials(d) {
+		return nil, model.Errf(model.CodeValidation, "%s devices have no password", d.TemplateName)
+	}
+	if !s.passwordResetSupported(ctx, d) {
+		return nil, model.Errf(model.CodeConflict, "the %s driver on this device's node cannot change passwords of existing devices (it needs a newer tb-agent)", d.Driver)
+	}
+	st, err := s.store.GetSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	password, err := secrets.Password(st.PasswordLength)
+	if err != nil {
+		return nil, err
+	}
+	pwEnc, err := s.box.Encrypt(password)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.ResetPassword(ctx, d.ID, pwEnc); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, model.Errf(model.CodeConflict, "device is being deleted")
+		}
+		return nil, err
+	}
+	if d, err = s.store.GetDevice(ctx, d.ID); err != nil {
+		return nil, err
+	}
+	s.pushDevice(d)
+	s.store.Audit(ctx, p.User.ID, "device.password_reset", d.ID, map[string]any{"hostname": d.Hostname})
+	return s.publishDevice(ctx, d), nil
+}
+
+// hasCredentials reports whether any service of the device uses the
+// device's user and password.
+func hasCredentials(d *store.Device) bool {
+	for _, svc := range d.Services {
+		if model.CredentialService(d.TemplateFamily, svc.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+// passwordResetSupported reports whether the device's driver on its node can
+// change passwords of existing devices.
+func (s *Service) passwordResetSupported(ctx context.Context, d *store.Device) bool {
+	if d.NodeID == "" {
+		return false
+	}
+	n, err := s.store.GetNode(ctx, d.NodeID)
+	if err != nil {
+		return false
+	}
+	return driverResets(parseCaps(n.Capabilities), d.Driver)
+}
+
+func driverResets(c model.NodeCapabilities, drv string) bool {
+	for _, di := range c.Drivers {
+		if di.Name == drv {
+			return di.PasswordReset
+		}
+	}
+	return false
+}
+
 // DeleteDevice starts deleting a device.
 func (s *Service) DeleteDevice(ctx context.Context, p Principal, id string) error {
 	d, err := s.GetDevice(ctx, p, id)
@@ -662,6 +739,7 @@ func (s *Service) spec(d *store.Device) (*agentv1.DeviceSpec, error) {
 		AdbAuthorizedKeys: d.ADBKeys,
 		Params:            d.Params,
 		Revision:          d.Revision,
+		PasswordRevision:  d.PasswordRevision,
 		Power:             agentv1.PowerState_POWER_STATE_RUNNING,
 		License:           &agentv1.LicenseSpec{Mode: agentv1.LicenseMode_LICENSE_MODE_NONE},
 	}
