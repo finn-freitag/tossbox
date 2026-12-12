@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router'
 import { ArrowLeft, Pencil } from 'lucide-react'
 import { useDevice, usePatchDevice } from '../api/hooks'
 import type { Device } from '../api/types'
+import { Backups } from '../components/Backups'
 import { DeviceActions, Expiry, PasswordReset, PowerSwitch, ServiceRows } from '../components/DeviceParts'
 import { ErrorBox, Field, Loading, Modal, OsIcon, StateBadge, useToast } from '../components/ui'
 import { errorMessage, fmtDate, fmtMB } from '../util'
@@ -94,6 +95,7 @@ export function DeviceDetailPage() {
           <EditButton device={d} />
         </section>
       </div>
+      <Backups device={d} />
     </div>
   )
 }

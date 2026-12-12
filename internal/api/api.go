@@ -94,6 +94,10 @@ func (s *Server) Handler() http.Handler {
 	auth("GET /api/devices/{id}/ssh-config", s.sshConfig)
 	auth("POST /api/devices/{id}/guacamole", s.guacamole)
 	auth("POST /api/devices/{id}/reset-password", s.resetDevicePassword)
+	auth("POST /api/devices/{id}/backups", s.createBackup)
+	auth("DELETE /api/devices/{id}/backups/{backup}", s.deleteBackup)
+	auth("POST /api/devices/{id}/backups/{backup}/restore", s.restoreBackup)
+	auth("PUT /api/devices/{id}/backup-schedule", s.setBackupSchedule)
 
 	admin("GET /api/nodes", s.listNodes)
 	admin("POST /api/nodes", s.createNode)

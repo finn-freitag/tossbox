@@ -205,6 +205,9 @@ type agent struct {
 	conn   *grpc.ClientConn
 	in     chan *agentv1.DashboardMessage
 	pwRev  int64 // password revision reported in statuses
+	// backups and restore state reported in statuses
+	backups    []*agentv1.BackupStatus
+	restoreRev int64
 }
 
 func enrollAgent(t *testing.T, addr, token string) (*agent, error) {
@@ -254,7 +257,7 @@ func (a *agent) connect(addr string, devices []*agentv1.DeviceStatus) (*agentv1.
 			Limits: &agentv1.NodeLimits{RamMb: 16384, CpuPercent: 70, StorageGb: 300},
 			Drivers: []*agentv1.DriverCapabilities{{Name: "libvirt", Families: []string{"linux", "windows"},
 				Services: []string{"ssh", "rdp", "vnc", "http", "https"}, Healthy: true,
-				NetworkPolicies: []string{"internet", "offline"}, GpuMode: "sriov", GpuSlots: 1, PasswordReset: true},
+				NetworkPolicies: []string{"internet", "offline"}, GpuMode: "sriov", GpuSlots: 1, PasswordReset: true, Backups: true},
 				{Name: "browser", Families: []string{"browser"}, Services: []string{"vnc", "http", "https"}, Healthy: true,
 					NetworkPolicies: []string{"internet", "offline"}}},
 			LicensePools: []*agentv1.LicensePoolInfo{{Name: "win-retail", Type: "retail", Total: 1}},
@@ -303,6 +306,7 @@ func (a *agent) status(id string, st agentv1.DeviceState, ready bool) {
 	if err := a.stream.Send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_DeviceStatus{DeviceStatus: &agentv1.DeviceStatus{
 		DeviceId: id, State: st, Ready: ready, InternalIp: "192.168.122.10", Message: "ok",
 		MemoryUsedMb: 1536, StorageUsedMb: 2048, CpuUsedPercent: 12.5, PasswordRevision: a.pwRev,
+		Backups: a.backups, RestoreRevision: a.restoreRev,
 	}}}); err != nil {
 		a.t.Fatal(err)
 	}
@@ -511,11 +515,13 @@ func TestEndToEnd(t *testing.T) {
 		return !v.PasswordReset.Pending && v.Services[0].Password == newPW
 	})
 
+	rev := testBackups(t, e, ag, dev.ID)
+
 	// --- power off via PATCH -> ApplyDevice with STOPPED
 	if code := e.do("PATCH", "/api/devices/"+dev.ID, map[string]any{"power": "stopped"}, nil); code != 200 {
 		t.Fatalf("patch: %d", code)
 	}
-	if p := ag.next().GetApplyDevice().GetDevice(); p.GetPower() != agentv1.PowerState_POWER_STATE_STOPPED || p.GetRevision() != 3 || p.GetPasswordRevision() != 1 {
+	if p := ag.next().GetApplyDevice().GetDevice(); p.GetPower() != agentv1.PowerState_POWER_STATE_STOPPED || p.GetRevision() != rev+1 || p.GetPasswordRevision() != 1 {
 		t.Fatalf("power apply: %v", p)
 	}
 
@@ -681,4 +687,159 @@ func testADBKey() string {
 	raw := make([]byte, 12+8*64)
 	raw[0] = 64
 	return base64.StdEncoding.EncodeToString(raw)
+}
+
+type backupsView struct {
+	Backups struct {
+		Supported bool
+		Items     []struct {
+			ID, Name, State, Error string
+			Scheduled              bool
+			SizeMB                 int64      `json:"size_mb"`
+			CapturedAt             *time.Time `json:"captured_at"`
+		}
+		Schedule struct {
+			IntervalHours int `json:"interval_hours"`
+			Keep          int
+			NextAt        *time.Time `json:"next_at"`
+		}
+		Restore struct {
+			Pending  bool
+			BackupID string `json:"backup_id"`
+			Error    string
+		}
+	} `json:"backups"`
+}
+
+// testBackups: create, report, restore, schedule (with pruning) and delete
+// backups. Returns the device's spec revision afterwards.
+func testBackups(t *testing.T, e *env, ag *agent, id string) int64 {
+	t.Helper()
+	ready := func(bid string) *agentv1.BackupStatus {
+		return &agentv1.BackupStatus{BackupId: bid, State: agentv1.BackupState_BACKUP_STATE_READY, SizeMb: 512, CreatedUnix: time.Now().Unix()}
+	}
+	var v backupsView
+	e.do("GET", "/api/devices/"+id, nil, &v)
+	if !v.Backups.Supported || len(v.Backups.Items) != 0 || v.Backups.Schedule.IntervalHours != 0 {
+		t.Fatalf("backups before: %+v", v.Backups)
+	}
+	if code := e.do("POST", "/api/devices/"+id+"/backups", map[string]string{"name": "before update"}, &v); code != 202 {
+		t.Fatalf("create backup: %d", code)
+	}
+	if len(v.Backups.Items) != 1 || v.Backups.Items[0].State != "pending" || v.Backups.Items[0].Name != "before update" {
+		t.Fatalf("created backup: %+v", v.Backups)
+	}
+	manual := v.Backups.Items[0].ID
+	p := ag.next().GetApplyDevice().GetDevice()
+	if len(p.GetBackups()) != 1 || p.GetBackups()[0].GetBackupId() != manual || p.GetRevision() != 3 || p.GetRestore() != nil {
+		t.Fatalf("backup apply: %v", p)
+	}
+	rev := p.GetRevision()
+
+	// Not ready yet: can't be restored.
+	if code := e.do("POST", "/api/devices/"+id+"/backups/"+manual+"/restore", nil, nil); code != 409 {
+		t.Fatalf("restore of a pending backup: %d", code)
+	}
+	ag.backups = []*agentv1.BackupStatus{ready(manual)}
+	ag.status(id, agentv1.DeviceState_DEVICE_STATE_RUNNING, true)
+	eventually(t, "backup ready", func() bool {
+		e.do("GET", "/api/devices/"+id, nil, &v)
+		it := v.Backups.Items
+		return len(it) == 1 && it[0].State == "ready" && it[0].SizeMB == 512 && it[0].CapturedAt != nil
+	})
+
+	// Restore: pending until the agent reports the restore revision.
+	if code := e.do("POST", "/api/devices/"+id+"/backups/"+manual+"/restore", nil, &v); code != 202 || !v.Backups.Restore.Pending {
+		t.Fatalf("restore: %d %+v", code, v.Backups.Restore)
+	}
+	p = ag.next().GetApplyDevice().GetDevice()
+	if p.GetRestore().GetRevision() != 1 || p.GetRestore().GetBackupId() != manual || p.GetRevision() != rev+1 {
+		t.Fatalf("restore apply: %v", p)
+	}
+	rev = p.GetRevision()
+	if code := e.do("POST", "/api/devices/"+id+"/backups/"+manual+"/restore", nil, nil); code != 409 {
+		t.Fatalf("second restore while one is pending: %d", code)
+	}
+	if code := e.do("DELETE", "/api/devices/"+id+"/backups/"+manual, nil, nil); code != 409 {
+		t.Fatalf("delete the backup being restored: %d", code)
+	}
+	ag.restoreRev = 1
+	ag.status(id, agentv1.DeviceState_DEVICE_STATE_RUNNING, true)
+	eventually(t, "restore applied", func() bool {
+		e.do("GET", "/api/devices/"+id, nil, &v)
+		return !v.Backups.Restore.Pending && v.Backups.Restore.Error == ""
+	})
+	if code := e.do("POST", "/api/devices/"+id+"/backups/"+"00000000-0000-0000-0000-000000000000/restore", nil, nil); code != 404 {
+		t.Fatalf("restore unknown backup: %d", code)
+	}
+
+	// Schedule: daily, keep 2. Validation first.
+	if code := e.do("PUT", "/api/devices/"+id+"/backup-schedule", map[string]int{"interval_hours": 24, "keep": 99}, nil); code != 400 {
+		t.Fatalf("keep 99: %d", code)
+	}
+	if code := e.do("PUT", "/api/devices/"+id+"/backup-schedule", map[string]int{"interval_hours": 24, "keep": 2}, &v); code != 200 {
+		t.Fatalf("schedule: %d", code)
+	}
+	if s := v.Backups.Schedule; s.IntervalHours != 24 || s.Keep != 2 || s.NextAt == nil || time.Until(*s.NextAt) < 23*time.Hour {
+		t.Fatalf("schedule: %+v", s)
+	}
+	// Run it three times (made due each time); the agent reports each one.
+	ctx := context.Background()
+	var sched []string
+	for i := 0; i < 3; i++ {
+		past := time.Now().Add(-time.Minute)
+		if err := e.svc.Store().SetBackupSchedule(ctx, id, 24, 2, &past); err != nil {
+			t.Fatal(err)
+		}
+		e.svc.RunBackupSchedules(ctx)
+		p = ag.next().GetApplyDevice().GetDevice()
+		var ids []string
+		for _, b := range p.GetBackups() {
+			ids = append(ids, b.GetBackupId())
+		}
+		if len(ids) < 2 || ids[0] != manual {
+			t.Fatalf("scheduled run %d: backups %v", i, ids)
+		}
+		newest := ids[len(ids)-1]
+		sched = append(sched, newest)
+		rev = p.GetRevision()
+		ag.backups = append(ag.backups, ready(newest))
+		ag.status(id, agentv1.DeviceState_DEVICE_STATE_RUNNING, true)
+		eventually(t, "scheduled backup ready", func() bool {
+			e.do("GET", "/api/devices/"+id, nil, &v)
+			for _, it := range v.Backups.Items {
+				if it.ID == newest {
+					return it.State == "ready" && it.Scheduled
+				}
+			}
+			return false
+		})
+	}
+	// Oldest scheduled backup pruned, manual one kept, next run planned.
+	e.do("GET", "/api/devices/"+id, nil, &v)
+	var got []string
+	for _, it := range v.Backups.Items {
+		got = append(got, it.ID)
+	}
+	if want := []string{manual, sched[1], sched[2]}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("after pruning: %v, want %v", got, want)
+	}
+	if v.Backups.Schedule.NextAt == nil || time.Until(*v.Backups.Schedule.NextAt) < 23*time.Hour {
+		t.Fatalf("next run: %+v", v.Backups.Schedule)
+	}
+	// Not due: nothing happens.
+	e.svc.RunBackupSchedules(ctx)
+	if code := e.do("PUT", "/api/devices/"+id+"/backup-schedule", map[string]int{"interval_hours": 0}, &v); code != 200 || v.Backups.Schedule.IntervalHours != 0 || v.Backups.Schedule.NextAt != nil {
+		t.Fatalf("schedule off: %d %+v", code, v.Backups.Schedule)
+	}
+
+	// Delete the manual backup.
+	if code := e.do("DELETE", "/api/devices/"+id+"/backups/"+manual, nil, &v); code != 200 || len(v.Backups.Items) != 2 {
+		t.Fatalf("delete backup: %d %+v", code, v.Backups.Items)
+	}
+	p = ag.next().GetApplyDevice().GetDevice()
+	if len(p.GetBackups()) != 2 || p.GetBackups()[0].GetBackupId() != sched[1] || p.GetRevision() != rev+1 {
+		t.Fatalf("delete apply: %v", p)
+	}
+	return p.GetRevision()
 }

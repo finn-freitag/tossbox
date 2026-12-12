@@ -118,6 +118,50 @@ func (s *Server) resetDevicePassword(w http.ResponseWriter, r *http.Request) err
 	return writeJSON(w, http.StatusOK, d)
 }
 
+func (s *Server) createBackup(w http.ResponseWriter, r *http.Request) error {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if r.ContentLength != 0 {
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+	}
+	d, err := s.core.CreateBackup(r.Context(), principal(r), r.PathValue("id"), req.Name)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusAccepted, d)
+}
+
+func (s *Server) deleteBackup(w http.ResponseWriter, r *http.Request) error {
+	d, err := s.core.DeleteBackup(r.Context(), principal(r), r.PathValue("id"), r.PathValue("backup"))
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusOK, d)
+}
+
+func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) error {
+	d, err := s.core.RestoreBackup(r.Context(), principal(r), r.PathValue("id"), r.PathValue("backup"))
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusAccepted, d)
+}
+
+func (s *Server) setBackupSchedule(w http.ResponseWriter, r *http.Request) error {
+	var req core.BackupScheduleRequest
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	d, err := s.core.SetBackupSchedule(r.Context(), principal(r), r.PathValue("id"), req)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusOK, d)
+}
+
 func (s *Server) guacamole(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		Service string `json:"service"`

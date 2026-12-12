@@ -223,12 +223,22 @@ Everything the create-device form needs in one call.
   "network_policy": "internet",
   "gpu": false,
   "usage": { "memory_used_mb": 1536, "storage_used_mb": 2048, "cpu_percent": 12.5, "cpu_cores": 1, "updated_at": "..." },
-  "password_reset": { "supported": true, "pending": false }
+  "password_reset": { "supported": true, "pending": false },
+  "backups": {
+    "supported": true,
+    "items": [
+      { "id": "uuid", "name": "before upgrade", "scheduled": false, "state": "ready", "message": "", "error": "",
+        "size_mb": 1830, "created_at": "...", "captured_at": "..." }
+    ],
+    "schedule": { "interval_hours": 24, "keep": 7, "next_at": "..." },
+    "restore": { "pending": false, "backup_id": "uuid", "error": "" }
+  }
 }
 ```
 - `power`: desired power, `"running" | "stopped"` (the on/off switch).
 - `state`: actual state reported by the node: `pending | provisioning | running | stopping | stopped | destroying | destroyed | failed`. `"offline"` when the node is disconnected.
 - `services[].password`: plaintext (decrypted for the owner and admins only). License user keys are never returned.
+- `backups`: backups of the device, stored on its node (oldest first). `supported` = the node's driver can create and restore backups (libvirt, docker-qemu, lxc, android/redroid). Item `state`: `pending` (requested, the node hasn't started it; stays pending while the node is offline) → `creating` (`message` shows progress) → `ready`, or `failed` (`error`). `captured_at` = when the device state was saved. `scheduled` = made by the schedule. `restore.pending` = a restore of `restore.backup_id` was requested and the node hasn't finished it; `restore.error` = why the last restore failed.
 - `password_reset`: `supported` = `POST .../reset-password` works for this device (its node's driver can change passwords of running devices). `pending` = the shown password isn't active in the device yet; the node applies it once the device runs. `error` = why applying it failed (the node keeps retrying).
 
 ### `GET /api/devices`
@@ -284,6 +294,18 @@ Any subset of `{"power": "stopped", "name": "...", "ttl_hours": 48, "allowlist":
 
 ### `POST /api/devices/{id}/reset-password`
 No body. Generates a new random password for the device's user and its SSH/RDP/VNC services → Device (with the new password and `password_reset.pending: true` until the node reports it active). Linux and Windows VMs (libvirt) change it through the QEMU guest agent, containers (lxc) with `chpasswd`; browser devices are restarted (the browser session is lost). `409 conflict` if the device's driver can't do this.
+
+### `POST /api/devices/{id}/backups`
+Optional body `{"name": "before upgrade"}` (≤ 64 characters) → `202` Device with the new backup in state `pending`. The node saves the device's disk (libvirt: the VM's overlay disk; docker-qemu/redroid: the device directory; lxc: an Incus snapshot). A running device is paused/frozen while that happens, so the backup is consistent like after a power cut; UEFI variables and TPM state of libvirt VMs are not included. At most 10 manual backups per device (`422 quota_exceeded`). `409 conflict` if the driver can't create backups.
+
+### `DELETE /api/devices/{id}/backups/{backup}`
+→ Device. The node deletes the backup's data. `409` while the device is being restored from it.
+
+### `POST /api/devices/{id}/backups/{backup}/restore`
+No body → `202` Device with `backups.restore.pending: true`. The node powers the device off, replaces its disk with the backup and starts it again if its power is on; everything changed since the backup is lost. If the password was reset after the backup, the node applies the current password again once the device is up. `409` if the backup isn't `ready` or a restore is already pending.
+
+### `PUT /api/devices/{id}/backup-schedule`
+Body `{"interval_hours": 24, "keep": 7}` → Device. Creates a backup every `interval_hours` (1–720, `0` = off; the first one after one interval) and keeps the newest `keep` (1–30, default 7) scheduled backups; older and failed scheduled backups are deleted. Manual backups are never deleted by the schedule. While a scheduled backup is still pending (e.g. node offline) no new one is requested.
 
 ### `POST /api/devices/{id}/guacamole`
 Optional body `{"service": "rdp"}` (default: rdp, else vnc, else ssh). → `{"url": "https://guacamole.servers.finnfreitag.com/#/?data=..."}`. `404` if Guacamole isn't configured.

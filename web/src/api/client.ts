@@ -99,6 +99,11 @@ export const api = {
   patchDevice: (id: string, req: PatchDeviceRequest) => request<Device>('PATCH', `/devices/${id}`, req),
   deleteDevice: (id: string) => request<void>('DELETE', `/devices/${id}`),
   resetDevicePassword: (id: string) => request<Device>('POST', `/devices/${id}/reset-password`),
+  createBackup: (id: string, name: string) => request<Device>('POST', `/devices/${id}/backups`, { name }),
+  deleteBackup: (id: string, backupId: string) => request<Device>('DELETE', `/devices/${id}/backups/${backupId}`),
+  restoreBackup: (id: string, backupId: string) => request<Device>('POST', `/devices/${id}/backups/${backupId}/restore`),
+  setBackupSchedule: (id: string, interval_hours: number, keep: number) =>
+    request<Device>('PUT', `/devices/${id}/backup-schedule`, { interval_hours, keep }),
   guacamole: (id: string, service?: string) =>
     request<{ url: string }>('POST', `/devices/${id}/guacamole`, service ? { service } : {}),
 

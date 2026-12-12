@@ -193,6 +193,34 @@ export interface Device {
   usage?: { memory_used_mb: number; storage_used_mb: number; cpu_percent: number; cpu_cores: number; updated_at: string | null }
   /** Password reset: possible for this device; new password not yet active in it; why applying it failed. */
   password_reset?: { supported: boolean; pending: boolean; error?: string }
+  /** Backups stored on the device's node, the schedule and the last restore. */
+  backups?: DeviceBackups
+}
+
+export type BackupState = 'pending' | 'creating' | 'ready' | 'failed'
+
+export interface DeviceBackup {
+  id: string
+  name: string
+  /** Created by the schedule (pruned to schedule.keep). */
+  scheduled: boolean
+  state: BackupState
+  /** Progress while creating. */
+  message: string
+  error: string
+  size_mb: number
+  /** When it was requested. */
+  created_at: string
+  /** When the device state was captured (once the node made it). */
+  captured_at: string | null
+}
+
+export interface DeviceBackups {
+  supported: boolean
+  /** Oldest first. */
+  items: DeviceBackup[]
+  schedule: { interval_hours: number; keep: number; next_at: string | null }
+  restore: { pending: boolean; backup_id?: string; error?: string }
 }
 
 export interface CreateDeviceRequest {

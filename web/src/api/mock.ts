@@ -4,6 +4,7 @@ import type {
   ApiToken,
   CreateDeviceRequest,
   Device,
+  DeviceBackup,
   Node,
   ServiceName,
   Settings,
@@ -209,7 +210,38 @@ function makeDevice(req: CreateDeviceRequest): Device {
     network_policy: req.network_policy ?? 'internet',
     gpu: !!req.gpu,
     password_reset: { supported: services.some((s) => s.password) && driver !== 'docker-qemu' && driver !== 'android', pending: false },
+    backups: {
+      supported: driver !== 'browser' && driver !== 'orchard' && driver !== 'usb-phone',
+      items: [],
+      schedule: { interval_hours: 0, keep: 0, next_at: null },
+      restore: { pending: false },
+    },
   }
+}
+
+// Simulated node-side backup creation (pending -> creating with progress -> ready).
+function mockCreateBackup(d: Device, name: string, scheduled = false) {
+  const b: DeviceBackup = { id: uid(), name, scheduled, state: 'pending', message: '', error: '', size_mb: 0, created_at: now(), captured_at: null }
+  d.backups!.items.push(b)
+  let pct = -20
+  const timer = setInterval(() => {
+    if (!devices.includes(d) || !d.backups!.items.includes(b)) return clearInterval(timer)
+    pct += 20
+    if (pct === 0) {
+      b.state = 'creating'
+      b.captured_at = now()
+      b.message = d.state === 'running' ? 'Pausing device' : 'Copying disk (0%)'
+    } else if (pct < 100) b.message = `Copying disk (${pct}%)`
+    else {
+      b.state = 'ready'
+      b.message = ''
+      b.size_mb = 600 + Math.round(Math.random() * 3000)
+      clearInterval(timer)
+    }
+    d.updated_at = now()
+    emit('device', d)
+  }, 900)
+  return b
 }
 
 // Simulated provisioning progress, broadcast to the mock event stream.
@@ -347,6 +379,57 @@ export async function mockRequest<T>(method: string, fullPath: string, body?: un
     devices.push(d)
     recomputeUsage()
     simulate(d)
+    return r(d)
+  }
+  if ((m = path.match(/^\/devices\/([^/]+)\/backups$/)) && method === 'POST') {
+    const d = devices.find((x) => x.id === m![1]) ?? notFound()!
+    if (!d.backups?.supported) throw new ApiError(409, { error: `the ${d.driver} driver on this device's node cannot back up devices`, code: 'conflict' })
+    mockCreateBackup(d, ((body as { name?: string })?.name ?? '').trim())
+    return r(d)
+  }
+  if ((m = path.match(/^\/devices\/([^/]+)\/backups\/([^/]+)\/restore$/)) && method === 'POST') {
+    const d = devices.find((x) => x.id === m![1]) ?? notFound()!
+    const b = d.backups!.items.find((x) => x.id === m![2]) ?? notFound()!
+    if (b.state !== 'ready') throw new ApiError(409, { error: `the backup is ${b.state}, only ready backups can be restored`, code: 'conflict' })
+    if (d.backups!.restore.pending) throw new ApiError(409, { error: 'the device is already being restored', code: 'conflict' })
+    d.backups!.restore = { pending: true, backup_id: b.id }
+    const wasOn = d.power === 'running'
+    d.state = 'provisioning'
+    d.ready = false
+    d.status_message = 'Powering off'
+    const steps = ['Restoring disk (30%)', 'Restoring disk (70%)', 'Booting']
+    let i = 0
+    const timer = setInterval(() => {
+      if (!devices.includes(d)) return clearInterval(timer)
+      if (i < steps.length) d.status_message = steps[i++]
+      else {
+        d.backups!.restore = { pending: false, backup_id: b.id }
+        d.state = wasOn ? 'running' : 'stopped'
+        d.ready = wasOn
+        d.status_message = ''
+        clearInterval(timer)
+      }
+      d.updated_at = now()
+      emit('device', d)
+    }, 1200)
+    return r(d)
+  }
+  if ((m = path.match(/^\/devices\/([^/]+)\/backups\/([^/]+)$/)) && method === 'DELETE') {
+    const d = devices.find((x) => x.id === m![1]) ?? notFound()!
+    if (!d.backups!.items.some((x) => x.id === m![2])) notFound()
+    if (d.backups!.restore.pending && d.backups!.restore.backup_id === m![2])
+      throw new ApiError(409, { error: 'the device is being restored from this backup', code: 'conflict' })
+    d.backups!.items = d.backups!.items.filter((x) => x.id !== m![2])
+    return r(d)
+  }
+  if ((m = path.match(/^\/devices\/([^/]+)\/backup-schedule$/)) && method === 'PUT') {
+    const d = devices.find((x) => x.id === m![1]) ?? notFound()!
+    const req = body as { interval_hours: number; keep: number }
+    if (req.keep < 0 || req.keep > 30) throw new ApiError(400, { error: 'keep must be between 1 and 30', code: 'validation' })
+    const h = req.interval_hours
+    d.backups!.schedule = h
+      ? { interval_hours: h, keep: req.keep || 7, next_at: new Date(Date.now() + h * 3600_000).toISOString() }
+      : { interval_hours: 0, keep: 0, next_at: null }
     return r(d)
   }
   if ((m = path.match(/^\/devices\/([^/]+)\/guacamole$/))) return r({ url: 'https://guacamole.' + BASE + '/#/?data=mock' })

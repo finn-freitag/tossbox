@@ -38,6 +38,8 @@ type DriverInfo struct {
 	GPUFamilies     []string         `json:"gpu_families"`
 	// PasswordReset: the driver can change passwords of running devices.
 	PasswordReset bool `json:"password_reset"`
+	// Backups: the driver can back up devices and restore backups.
+	Backups bool `json:"backups"`
 }
 
 // PhysicalDevice is a phone attached to a usb-phone node.

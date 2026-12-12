@@ -71,6 +71,12 @@ export function useResetDevicePassword() {
   })
 }
 
+/** Backup actions; every one returns the updated device. */
+export function useBackupAction<T>(fn: (arg: T) => Promise<Device>) {
+  const qc = useQueryClient()
+  return useMutation({ mutationFn: fn, onSuccess: (d) => upsertDevice(qc, d) })
+}
+
 export function useDeleteDevice() {
   const qc = useQueryClient()
   return useMutation({

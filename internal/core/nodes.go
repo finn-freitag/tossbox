@@ -287,7 +287,7 @@ func CapsFromProto(c *agentv1.Capabilities) model.NodeCapabilities {
 			Name: d.GetName(), Families: nz(d.GetFamilies()), Services: nz(d.GetServices()), Backends: nz(d.GetBackends()),
 			FixedSlots: int(d.GetFixedSlots()), Healthy: d.GetHealthy(), Message: d.GetMessage(), PhysicalDevices: []model.PhysicalDevice{},
 			NetworkPolicies: nz(d.GetNetworkPolicies()), GPUMode: d.GetGpuMode(), GPUSlots: int(d.GetGpuSlots()),
-			GPUFamilies: nz(d.GetGpuFamilies()), PasswordReset: d.GetPasswordReset(),
+			GPUFamilies: nz(d.GetGpuFamilies()), PasswordReset: d.GetPasswordReset(), Backups: d.GetBackups(),
 		}
 		for _, pd := range d.GetPhysicalDevices() {
 			di.PhysicalDevices = append(di.PhysicalDevices, model.PhysicalDevice{Serial: pd.GetSerial(), Family: pd.GetFamily(), Model: pd.GetModel(), Available: pd.GetAvailable()})
@@ -419,9 +419,13 @@ func (s *Service) applyStatus(ctx context.Context, d *store.Device, st *agentv1.
 		State: state, Ready: st.GetReady(), Message: st.GetMessage(), InternalIP: st.GetInternalIp(), StorageUsedMB: st.GetStorageUsedMb(),
 		MemoryUsedMB: st.GetMemoryUsedMb(), CPUUsedPercent: st.GetCpuUsedPercent(),
 		PasswordRevision: st.GetPasswordRevision(), PasswordError: st.GetPasswordError(),
+		RestoreRevision: st.GetRestoreRevision(), RestoreError: st.GetRestoreError(),
 	})
 	if err != nil || !ok {
 		return
+	}
+	if err := s.store.UpdateBackupStatuses(ctx, d.ID, backupStatuses(st.GetBackups())); err != nil {
+		s.log.Warn("backup status", "device", d.ID, "err", err)
 	}
 	if d2, err := s.store.GetDevice(ctx, d.ID); err == nil {
 		s.publishDevice(ctx, d2)

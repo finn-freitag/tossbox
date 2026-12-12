@@ -121,6 +121,7 @@ func (s *Service) Run(ctx context.Context) {
 			return
 		case <-ttl.C:
 			s.expireDevices(ctx)
+			s.RunBackupSchedules(ctx)
 		case <-gc.C:
 			if err := s.store.PurgeExpiredSessions(ctx); err != nil {
 				s.log.Warn("purge sessions", "err", err)

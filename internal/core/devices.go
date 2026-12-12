@@ -746,6 +746,7 @@ func (s *Service) spec(d *store.Device) (*agentv1.DeviceSpec, error) {
 	if d.Power == model.PowerStopped {
 		spec.Power = agentv1.PowerState_POWER_STATE_STOPPED
 	}
+	spec.Backups, spec.Restore = backupSpecs(d)
 	if d.GPU {
 		spec.Resources.Gpus = 1
 	}

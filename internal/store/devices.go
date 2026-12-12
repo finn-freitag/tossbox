@@ -58,10 +58,20 @@ type Device struct {
 	PasswordRevision        int64
 	PasswordAppliedRevision int64
 	PasswordError           string
-	Deleting                bool
-	CreatedAt               time.Time
-	UpdatedAt               time.Time
-	Services                []Service
+	// Restore: wanted revision and backup, revision the node applied, error.
+	RestoreRevision        int64
+	RestoreBackupID        string
+	RestoreAppliedRevision int64
+	RestoreError           string
+	// Backup schedule (BackupIntervalHours 0 = off).
+	BackupIntervalHours int
+	BackupKeep          int
+	BackupNextAt        *time.Time
+	Backups             []Backup // oldest first
+	Deleting            bool
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	Services            []Service
 }
 
 // Service returns the named service or nil.
@@ -80,6 +90,11 @@ const deviceSelect = `SELECT d.id, d.owner_id, u.username, coalesce(d.node_id::t
 	coalesce(l.pool, ''), d.license_key_enc, d.username, d.password_enc, d.ssh_keys, d.params, d.ttl_hours, d.expires_at,
 	d.revision, d.deleting, d.created_at, d.updated_at, d.adb_keys, d.network_policy, d.gpu, d.memory_used_mb, d.cpu_used_percent, d.usage_at,
 	d.password_revision, d.password_applied_revision, d.password_error,
+	d.restore_revision, d.restore_backup_id, d.restore_applied_revision, d.restore_error,
+	d.backup_interval_hours, d.backup_keep, d.backup_next_at,
+	coalesce((SELECT json_agg(json_build_object('id', b.id, 'name', b.name, 'scheduled', b.scheduled, 'state', b.state,
+	          'message', b.message, 'error', b.error, 'size_mb', b.size_mb, 'created_at', b.created_at, 'captured_at', b.captured_at)
+	          ORDER BY b.created_at, b.id) FROM device_backups b WHERE b.device_id = d.id), '[]'),
 	coalesce((SELECT json_agg(json_build_array(s.name, s.internal_port, s.public_port) ORDER BY s.public_port)
 	          FROM device_services s WHERE s.device_id = d.id), '[]')
 	FROM devices d JOIN users u ON u.id = d.owner_id LEFT JOIN license_leases l ON l.device_id = d.id`
@@ -92,7 +107,9 @@ func scanDevice(row interface{ Scan(...any) error }) (*Device, error) {
 		&d.State, &d.Ready, &d.StatusMessage, &d.InternalIP, &d.StorageUsedMB, &d.Exposure, &d.Allowlist, &d.LicenseMode,
 		&d.LicensePool, &d.LicenseKeyEnc, &d.Username, &d.PasswordEnc, &d.SSHKeys, &d.Params, &d.TTLHours, &d.ExpiresAt,
 		&d.Revision, &d.Deleting, &d.CreatedAt, &d.UpdatedAt, &d.ADBKeys, &d.NetworkPolicy, &d.GPU, &d.MemoryUsedMB, &d.CPUUsedPercent, &d.UsageAt,
-		&d.PasswordRevision, &d.PasswordAppliedRevision, &d.PasswordError, &svcs)
+		&d.PasswordRevision, &d.PasswordAppliedRevision, &d.PasswordError,
+		&d.RestoreRevision, &d.RestoreBackupID, &d.RestoreAppliedRevision, &d.RestoreError,
+		&d.BackupIntervalHours, &d.BackupKeep, &d.BackupNextAt, &d.Backups, &svcs)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -240,14 +257,19 @@ type DeviceStatus struct {
 	// PasswordRevision is the password revision active in the device.
 	PasswordRevision int64
 	PasswordError    string
+	// RestoreRevision is the last restore revision the node applied.
+	RestoreRevision int64
+	RestoreError    string
 }
 
 // UpdateDeviceStatus stores the agent-reported status. It returns false if
 // the device doesn't exist (any more).
 func (s *Store) UpdateDeviceStatus(ctx context.Context, id string, st DeviceStatus) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE devices SET state=$2, ready=$3, status_message=$4, internal_ip=$5, storage_used_mb=$6,
-		memory_used_mb=$7, cpu_used_percent=$8, usage_at=now(), password_applied_revision=$9, password_error=$10, updated_at=now() WHERE id=$1`,
-		id, st.State, st.Ready, st.Message, st.InternalIP, st.StorageUsedMB, st.MemoryUsedMB, st.CPUUsedPercent, st.PasswordRevision, st.PasswordError)
+		memory_used_mb=$7, cpu_used_percent=$8, usage_at=now(), password_applied_revision=$9, password_error=$10,
+		restore_applied_revision=$11, restore_error=$12, updated_at=now() WHERE id=$1`,
+		id, st.State, st.Ready, st.Message, st.InternalIP, st.StorageUsedMB, st.MemoryUsedMB, st.CPUUsedPercent, st.PasswordRevision, st.PasswordError,
+		st.RestoreRevision, st.RestoreError)
 	if err != nil {
 		return false, err
 	}

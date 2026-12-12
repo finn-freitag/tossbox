@@ -553,6 +553,56 @@
         "description": "why applying the shown password failed (the node retries)"
        }
       }
+     },
+     "backups": {
+      "type": "object",
+      "properties": {
+       "supported": {
+        "type": "boolean",
+        "description": "the node's driver can create and restore backups"
+       },
+       "items": {
+        "type": "array",
+        "items": {
+         "$ref": "#/components/schemas/Backup"
+        },
+        "description": "oldest first"
+       },
+       "schedule": {
+        "type": "object",
+        "properties": {
+         "interval_hours": {
+          "type": "integer",
+          "description": "0 = off"
+         },
+         "keep": {
+          "type": "integer"
+         },
+         "next_at": {
+          "type": [
+           "string",
+           "null"
+          ],
+          "format": "date-time"
+         }
+        }
+       },
+       "restore": {
+        "type": "object",
+        "properties": {
+         "pending": {
+          "type": "boolean"
+         },
+         "backup_id": {
+          "type": "string"
+         },
+         "error": {
+          "type": "string",
+          "description": "why the last restore failed"
+         }
+        }
+       }
+      }
      }
     }
    },
@@ -653,6 +703,53 @@
       "items": {
        "type": "string"
       }
+     }
+    }
+   },
+   "Backup": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "name": {
+      "type": "string"
+     },
+     "scheduled": {
+      "type": "boolean",
+      "description": "created by the backup schedule"
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "pending",
+       "creating",
+       "ready",
+       "failed"
+      ]
+     },
+     "message": {
+      "type": "string",
+      "description": "progress while creating"
+     },
+     "error": {
+      "type": "string"
+     },
+     "size_mb": {
+      "type": "integer"
+     },
+     "created_at": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "captured_at": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time",
+      "description": "when the device state was saved"
      }
     }
    }
@@ -1251,6 +1348,219 @@
     "responses": {
      "200": {
       "description": "Device with the new password",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Device"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/devices/{id}/backups": {
+   "post": {
+    "summary": "Create a backup (made by the device's node)",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string",
+          "maxLength": 64
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "202": {
+      "description": "Device with the new backup (state pending)",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Device"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/devices/{id}/backups/{backup}": {
+   "delete": {
+    "summary": "Delete a backup",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     },
+     {
+      "name": "backup",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Device",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Device"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/devices/{id}/backups/{backup}/restore": {
+   "post": {
+    "summary": "Reset the device to a backup (everything changed since is lost)",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     },
+     {
+      "name": "backup",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "Device with backups.restore.pending",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Device"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/devices/{id}/backup-schedule": {
+   "put": {
+    "summary": "Set the automatic backup schedule",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "interval_hours"
+        ],
+        "properties": {
+         "interval_hours": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 720,
+          "description": "0 = off"
+         },
+         "keep": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30,
+          "description": "scheduled backups to keep (default 7)"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Device",
       "content": {
        "application/json": {
         "schema": {

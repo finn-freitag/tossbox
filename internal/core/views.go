@@ -82,6 +82,8 @@ type DeviceView struct {
 	// PasswordReset tells whether the password can be reset and whether the
 	// last reset is still being applied to the device.
 	PasswordReset PasswordResetView `json:"password_reset"`
+	// Backups of the device (stored on its node) and their schedule.
+	Backups BackupsView `json:"backups"`
 }
 
 // PasswordResetView is the password reset state of a device.
@@ -156,11 +158,13 @@ func (s *Service) viewWith(d *store.Device, nodes map[string]nodeInfo) *DeviceVi
 			v.Usage.CPUCores = math.Round(d.CPUUsedPercent*float64(n.cores)) / 100
 		}
 	}
+	v.Backups = backupsView(d, false)
 	if d.PasswordRevision != d.PasswordAppliedRevision {
 		v.PasswordReset.Pending, v.PasswordReset.Error = true, d.PasswordError
 	}
 	if n, ok := nodes[d.NodeID]; ok {
 		v.PasswordReset.Supported = !d.Deleting && hasCredentials(d) && driverResets(n.caps, d.Driver)
+		v.Backups = backupsView(d, driverBackups(n.caps, d.Driver))
 		v.Node = &Ref{ID: d.NodeID, Name: n.name}
 		if !n.online && !d.Deleting {
 			v.State = "offline"
