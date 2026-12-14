@@ -75,6 +75,27 @@ The gateway serves `guacamole.<base domain>` (TLS via ACME when enabled), and ea
 
 When the gateway serves the Guacamole host, logins go through a small page on that host (`/.tossbox/guacamole-login`) that starts a fresh Guacamole session for each login. This is on automatically with ACME. If another reverse proxy terminates TLS and forwards the Guacamole host to the gateway, set `TOSSBOX_GUACAMOLE_LOGIN_HELPER=true`. Leave it off if your proxy sends the Guacamole host straight to the Guacamole container.
 
+## Backups, templates, resizing and moving devices
+
+Nodes with a current tb-agent (protocol v0.9) offer, depending on the driver:
+
+- **Backups** on the node, manual or scheduled, and **off-node backups**: a copy is uploaded to the dashboard's artifact storage. Off-node backups survive deleting the device or the node, show up under **My backups**, can be downloaded (a tar/tar.zst archive with the disk images, see [docs/API.md](docs/API.md#off-node-backups)) and restored as a new device on any node with the same driver and architecture. Admins choose whether off-node copies are optional, on by default or forced, and how long backups of deleted devices are kept.
+- **Save as template**: capture a device (or one of its backups), optionally generalized, as a personal template. It appears in **Create device** for its owner; admins can share it with everyone.
+- **Resize**: change vCPUs, RAM and CPU cap, grow the disk. Changes the driver can't apply live are applied at the next restart, or right away with an automatic restart.
+- **Moving devices and draining nodes** (admins): move a device to another node (same hostname, ports and password; it is stopped meanwhile), or drain a node to move everything that can be moved and see what can't.
+
+### Artifact storage
+
+The dashboard is the hub for everything kept off the nodes. Agents upload and download over the existing mTLS gRPC connection with short-lived tokens bound to node, artifact and direction. Payloads are stored in one of:
+
+| `TOSSBOX_ARTIFACTS_BACKEND` | Where |
+|---|---|
+| `local` (default) | Files in `TOSSBOX_ARTIFACTS_DIR` (`/artifacts`, a volume in docker-compose.yml; mount a large disk there) |
+| `s3` | Any S3-compatible bucket (AWS, MinIO, Garage, SeaweedFS, Ceph RGW, ...) |
+| `restic` | A restic repository (local, sftp, S3, rest-server, ...): encrypted and deduplicated. The image ships the `restic` binary |
+
+Changing the backend later doesn't migrate existing artifacts; they remain where they were stored and are only readable with the old backend.
+
 ## Configuration reference
 
 All configuration uses environment variables (see [.env.example](.env.example)).
@@ -111,9 +132,22 @@ All configuration uses environment variables (see [.env.example](.env.example)).
 | `TOSSBOX_GUACAMOLE_UPSTREAM` | `http://127.0.0.1:8081` | Where the gateway reaches the Guacamole container |
 | `TOSSBOX_GUACAMOLE_LOGIN_HELPER` | `auto` | `true` when the gateway serves the Guacamole host behind another proxy (`auto` = on with ACME) |
 | `TOSSBOX_TRUSTED_PROXIES` | | Comma separated IPs/CIDRs of reverse proxies in front of Tossbox (e.g. `127.0.0.1,172.16.0.0/12`). Their `X-Forwarded-For` is used for login rate limiting, audit IPs and HTTP allowlists |
+| `TOSSBOX_ARTIFACTS_BACKEND` | `local` | Artifact storage: `local`, `s3` or `restic` |
+| `TOSSBOX_ARTIFACTS_DIR` | `<data dir>/artifacts` (`/artifacts` in the image) | `local` backend directory |
+| `TOSSBOX_ARTIFACTS_MAX_SIZE_GB` | `500` | Largest single artifact |
+| `TOSSBOX_ARTIFACTS_TOKEN_TTL` | `24h` | Lifetime of agent transfer tokens (refreshed automatically) |
+| `TOSSBOX_ARTIFACTS_S3_ENDPOINT` | | `host:port` or `https://host:port` |
+| `TOSSBOX_ARTIFACTS_S3_REGION` / `_BUCKET` / `_PREFIX` | | Bucket (must exist) and key prefix |
+| `TOSSBOX_ARTIFACTS_S3_ACCESS_KEY` / `_SECRET_KEY` (`_SECRET_KEY_FILE`) | | Credentials |
+| `TOSSBOX_ARTIFACTS_S3_PATH_STYLE` | `auto` | `true` for MinIO and most self-hosted servers, `false` for virtual-hosted buckets |
+| `TOSSBOX_ARTIFACTS_S3_INSECURE` | `false` | Plain HTTP when the endpoint has no scheme |
+| `TOSSBOX_ARTIFACTS_S3_PART_SIZE_MB` | `64` | Multipart chunk (buffered in memory per upload; max object = 10 000 parts) |
+| `TOSSBOX_ARTIFACTS_RESTIC_REPOSITORY` | | Repository, created if missing; backend credentials via restic's own variables |
+| `TOSSBOX_ARTIFACTS_RESTIC_PASSWORD` (`_PASSWORD_FILE`) | | Repository password |
+| `TOSSBOX_ARTIFACTS_RESTIC_BINARY` | `restic` | Path of the restic binary |
 | `TOSSBOX_LOG_LEVEL` / `_FORMAT` | `info` / `text` | `debug`…`error` / `text`, `json` |
 
-Runtime settings such as overcommit, default services, password length, default TTL and public VNC are edited by admins in the UI (**Settings**) and stored in the database.
+Runtime settings such as overcommit, default services, password length, default TTL, public VNC and the off-node backup policy are edited by admins in the UI (**Settings**) and stored in the database.
 
 ## Security notes
 
@@ -125,6 +159,7 @@ Runtime settings such as overcommit, default services, password length, default 
 - Node agents only accept device port connections from the dashboard and private networks by default (`allowed_sources` in node.yaml), so the gateway's allowlists and rate limits can't be bypassed from the internet.
 - VNC is off by default. Classic VNC auth only uses 8 password characters and isn't encrypted, so prefer Guacamole, an SSH tunnel or Tailscale exposure.
 - The gateway rate-limits new connections per source IP on device ports. Devices can have an IP allowlist.
+- Artifact transfers need the node's client certificate and a token from the device spec that is bound to that node, artifact and direction and expires (24 h by default). Tokens are HMACs the dashboard can recompute; only their hash is stored and compared in constant time. Tokens of a device are revoked when it is deleted. Uploads are size- and quota-limited and only stored after their sha256 and size were verified. Off-node backups contain the device's disks unencrypted (as on the node), so protect the artifact storage like the nodes (or use the restic backend).
 - API tokens (`tbt_…`) and sessions are stored as hashes. Cookie-authenticated writes require the `X-Tossbox-CSRF: 1` header.
 
 ## API

@@ -111,6 +111,10 @@
        "type": "string"
       },
       "description": "empty = all allowed"
+     },
+     "max_artifact_storage_gb": {
+      "type": "integer",
+      "description": "off-node backups and personal templates, GB (0 = unlimited)"
      }
     }
    },
@@ -584,6 +588,10 @@
            "null"
           ],
           "format": "date-time"
+         },
+         "export": {
+          "type": "boolean",
+          "description": "scheduled backups are stored off the node too"
          }
         }
        },
@@ -601,8 +609,84 @@
           "description": "why the last restore failed"
          }
         }
+       },
+       "export_supported": {
+        "type": "boolean",
+        "description": "backups can also be stored off the node (driver feature backup_artifacts)"
+       },
+       "export_policy": {
+        "type": "string",
+        "enum": [
+         "optional",
+         "default",
+         "forced"
+        ],
+        "description": "admin setting for off-node backups"
        }
       }
+     },
+     "resize": {
+      "type": "object",
+      "properties": {
+       "capabilities": {
+        "$ref": "#/components/schemas/ResizeCapabilities"
+       },
+       "applied": {
+        "anyOf": [
+         {
+          "$ref": "#/components/schemas/Resources"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "description": "what the device has right now (null = not reported)"
+       },
+       "pending": {
+        "type": "boolean",
+        "description": "requested resources are applied at the next stop"
+       },
+       "restart_pending": {
+        "type": "boolean",
+        "description": "the dashboard restarts the device to apply them"
+       },
+       "error": {
+        "type": "string"
+       }
+      }
+     },
+     "move": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "description": "running move to another node",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "state": {
+        "type": "string"
+       },
+       "target": {
+        "type": "object",
+        "properties": {
+         "id": {
+          "type": "string"
+         },
+         "name": {
+          "type": "string"
+         }
+        }
+       },
+       "message": {
+        "type": "string"
+       }
+      }
+     },
+     "image_capture": {
+      "type": "boolean",
+      "description": "the device can be saved as a template"
      }
     }
    },
@@ -750,6 +834,420 @@
       ],
       "format": "date-time",
       "description": "when the device state was saved"
+     },
+     "export": {
+      "$ref": "#/components/schemas/BackupExport"
+     }
+    }
+   },
+   "BackupExport": {
+    "type": [
+     "object",
+     "null"
+    ],
+    "description": "off-node copy of the backup (an artifact); null = only on the node",
+    "properties": {
+     "artifact_id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "pending",
+       "ready",
+       "failed"
+      ]
+     },
+     "message": {
+      "type": "string"
+     },
+     "error": {
+      "type": "string"
+     },
+     "done_bytes": {
+      "type": "integer"
+     },
+     "total_bytes": {
+      "type": "integer"
+     },
+     "size_bytes": {
+      "type": "integer"
+     }
+    }
+   },
+   "ResizeCapabilities": {
+    "type": "object",
+    "properties": {
+     "cpu_ram": {
+      "type": "boolean"
+     },
+     "cpu_ram_live": {
+      "type": "boolean"
+     },
+     "disk": {
+      "type": "boolean"
+     },
+     "disk_live": {
+      "type": "boolean"
+     }
+    }
+   },
+   "OffNodeBackup": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "name": {
+      "type": "string"
+     },
+     "owner": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "username": {
+        "type": "string"
+       }
+      }
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "pending",
+       "ready",
+       "failed"
+      ]
+     },
+     "message": {
+      "type": "string"
+     },
+     "error": {
+      "type": "string"
+     },
+     "done_bytes": {
+      "type": "integer"
+     },
+     "total_bytes": {
+      "type": "integer"
+     },
+     "size_bytes": {
+      "type": "integer"
+     },
+     "content_size_bytes": {
+      "type": "integer"
+     },
+     "sha256": {
+      "type": "string"
+     },
+     "compression": {
+      "type": "string",
+      "description": "\"\" or zstd"
+     },
+     "driver": {
+      "type": "string"
+     },
+     "backend": {
+      "type": "string"
+     },
+     "arch": {
+      "type": "string"
+     },
+     "device": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       },
+       "hostname": {
+        "type": "string"
+       },
+       "exists": {
+        "type": "boolean",
+        "description": "false after the device was deleted"
+       }
+      }
+     },
+     "template": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       },
+       "family": {
+        "type": "string"
+       }
+      }
+     },
+     "resources": {
+      "$ref": "#/components/schemas/Resources"
+     },
+     "min_storage_gb": {
+      "type": "integer"
+     },
+     "created_at": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "completed_at": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time"
+     },
+     "captured_at": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time"
+     },
+     "expires_at": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time",
+      "description": "deleted then (retention of backups of deleted devices)"
+     }
+    }
+   },
+   "UserTemplate": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "template_id": {
+      "type": "string",
+      "description": "user:<id>, use as template_id in POST /api/devices"
+     },
+     "name": {
+      "type": "string"
+     },
+     "description": {
+      "type": "string"
+     },
+     "owner": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "username": {
+        "type": "string"
+       }
+      }
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "capturing",
+       "ready",
+       "failed"
+      ]
+     },
+     "message": {
+      "type": "string"
+     },
+     "error": {
+      "type": "string"
+     },
+     "shared": {
+      "type": "boolean"
+     },
+     "based_on": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       }
+      }
+     },
+     "driver": {
+      "type": "string"
+     },
+     "arch": {
+      "type": "string"
+     },
+     "family": {
+      "type": "string"
+     },
+     "generalized": {
+      "type": "boolean"
+     },
+     "min_storage_gb": {
+      "type": "integer"
+     },
+     "default_resources": {
+      "$ref": "#/components/schemas/Resources"
+     },
+     "size_bytes": {
+      "type": "integer"
+     },
+     "done_bytes": {
+      "type": "integer"
+     },
+     "total_bytes": {
+      "type": "integer"
+     },
+     "source_device_id": {
+      "type": "string"
+     },
+     "created_at": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   },
+   "Move": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "device": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       }
+      }
+     },
+     "owner": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "username": {
+        "type": "string"
+       }
+      }
+     },
+     "source": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       }
+      }
+     },
+     "target": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       }
+      }
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "queued",
+       "exporting",
+       "restoring",
+       "done",
+       "failed",
+       "cancelled"
+      ]
+     },
+     "drain": {
+      "type": "boolean"
+     },
+     "message": {
+      "type": "string"
+     },
+     "error": {
+      "type": "string"
+     },
+     "done_bytes": {
+      "type": "integer"
+     },
+     "total_bytes": {
+      "type": "integer"
+     },
+     "created_at": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "updated_at": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   },
+   "DrainStatus": {
+    "type": "object",
+    "properties": {
+     "node": {
+      "type": "object",
+      "properties": {}
+     },
+     "moves": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Move"
+      }
+     },
+     "unmovable": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "device": {
+         "type": "object",
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "name": {
+           "type": "string"
+          }
+         }
+        },
+        "owner": {
+         "type": "object",
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "username": {
+           "type": "string"
+          }
+         }
+        },
+        "driver": {
+         "type": "string"
+        },
+        "reason": {
+         "type": "string"
+        }
+       }
+      }
      }
     }
    }
@@ -1393,6 +1891,10 @@
          "name": {
           "type": "string",
           "maxLength": 64
+         },
+         "export": {
+          "type": "boolean",
+          "description": "also store the backup off the node (omitted = admin default)"
          }
         }
        }
@@ -1444,6 +1946,14 @@
        "type": "string",
        "format": "uuid"
       }
+     },
+     {
+      "name": "keep_export",
+      "in": "query",
+      "schema": {
+       "type": "boolean"
+      },
+      "description": "keep the off-node copy (default: deleted too)"
      }
     ],
     "responses": {
@@ -1552,6 +2062,10 @@
           "minimum": 1,
           "maximum": 30,
           "description": "scheduled backups to keep (default 7)"
+         },
+         "export": {
+          "type": "boolean",
+          "description": "store scheduled backups off the node too"
          }
         }
        }
@@ -1732,6 +2246,898 @@
         "schema": {
          "type": "object",
          "properties": {}
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/devices/{id}/backups/{backup}/export": {
+   "post": {
+    "summary": "Store a ready backup off the node, or retry a failed export",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     },
+     {
+      "name": "backup",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "Device",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Device"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/devices/{id}/resize": {
+   "post": {
+    "summary": "Change vCPUs, RAM, CPU cap or grow the disk",
+    "description": "Checks template minimums, storage only grows, the owner's quota, the node's free capacity and the driver's resize capabilities. A running device whose driver can't apply the change live: apply=auto returns 409, next_restart applies it at the next stop, restart stops and starts the device now.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "vcpus": {
+          "type": "integer"
+         },
+         "ram_mb": {
+          "type": "integer"
+         },
+         "storage_gb": {
+          "type": "integer"
+         },
+         "cpu_cap_percent": {
+          "type": "integer"
+         },
+         "apply": {
+          "type": "string",
+          "enum": [
+           "auto",
+           "next_restart",
+           "restart"
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Device",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Device"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/devices/{id}/save-as-template": {
+   "post": {
+    "summary": "Capture the device (or a ready backup) as a personal template",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "name"
+        ],
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "description": {
+          "type": "string"
+         },
+         "generalize": {
+          "type": "boolean",
+          "description": "reset machine identity (best effort)"
+         },
+         "backup_id": {
+          "type": "string",
+          "format": "uuid"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "202": {
+      "description": "Template (state capturing)",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/UserTemplate"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/devices/{id}/move": {
+   "post": {
+    "summary": "Admin: move the device to another node",
+    "description": "node_id omitted = the scheduler picks a node with the same driver and arch.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "node_id": {
+          "type": "string",
+          "format": "uuid"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "202": {
+      "description": "Move",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Move"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/backups": {
+   "get": {
+    "summary": "Off-node backups (also of deleted devices)",
+    "parameters": [
+     {
+      "name": "all",
+      "in": "query",
+      "schema": {
+       "type": "boolean"
+      },
+      "description": "admin: all users"
+     },
+     {
+      "name": "owner",
+      "in": "query",
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      },
+      "description": "admin: one user"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Backups",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/OffNodeBackup"
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/backups/{id}": {
+   "get": {
+    "summary": "One off-node backup",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Backup",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/OffNodeBackup"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "patch": {
+    "summary": "Rename",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Backup",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/OffNodeBackup"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "summary": "Delete the off-node backup",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Deleted"
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/backups/{id}/download": {
+   "get": {
+    "summary": "Download the backup payload (tar, or tar.zst)",
+    "description": "Streamed from the artifact storage. Supports Range: bytes=N- (206). X-Content-SHA256 carries the sha256 of the whole payload.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     },
+     {
+      "name": "Range",
+      "in": "header",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "payload",
+      "content": {
+       "application/x-tar": {},
+       "application/zstd": {}
+      }
+     },
+     "206": {
+      "description": "rest of the payload"
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/backups/{id}/restore": {
+   "post": {
+    "summary": "Create a new device from the backup",
+    "description": "Same driver and arch as the original; quota and placement as for POST /api/devices. The device keeps the original's password.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "node_id": {
+          "type": "string",
+          "format": "uuid"
+         },
+         "resources": {
+          "$ref": "#/components/schemas/Resources"
+         },
+         "services": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "exposure": {
+          "type": "string"
+         },
+         "allowlist": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "ttl_hours": {
+          "type": "integer"
+         },
+         "power": {
+          "type": "string"
+         },
+         "network_policy": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "New device",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Device"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/user-templates": {
+   "get": {
+    "summary": "Personal templates: own and shared",
+    "parameters": [
+     {
+      "name": "all",
+      "in": "query",
+      "schema": {
+       "type": "boolean"
+      },
+      "description": "admin: all users"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Templates",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/UserTemplate"
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/user-templates/{id}": {
+   "get": {
+    "summary": "One personal template",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Template",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/UserTemplate"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "patch": {
+    "summary": "Rename, describe, share (admins)",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "description": {
+          "type": "string"
+         },
+         "shared": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Template",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/UserTemplate"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "summary": "Delete the template and its image (409 while devices are being created from it)",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Deleted"
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/moves": {
+   "get": {
+    "summary": "Admin: moves of the last 7 days and running ones",
+    "parameters": [
+     {
+      "name": "node",
+      "in": "query",
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Moves",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/Move"
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/moves/{id}/cancel": {
+   "post": {
+    "summary": "Admin: cancel a running move (rolled back)",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Move",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Move"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/nodes/{id}/drain": {
+   "get": {
+    "summary": "Admin: drain status",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Drain status",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/DrainStatus"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "summary": "Admin: drain the node (no new devices, move movable devices away)",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "Drain status",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/DrainStatus"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/nodes/{id}/undrain": {
+   "post": {
+    "summary": "Admin: accept new devices again, cancel queued moves",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Drain status",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/DrainStatus"
         }
        }
       }
