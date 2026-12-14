@@ -24,7 +24,13 @@ const DRIVER_SERVICES: Record<string, ServiceName[]> = {
   'usb-phone': ['adb', 'vnc'],
 }
 const COUNT_BASED = new Set(['orchard', 'usb-phone'])
-const FAMILY_ORDER: Family[] = ['linux', 'windows', 'android', 'chromeos', 'browser', 'macos', 'ios']
+/** Whether the template has an image for this driver on the node's architecture. */
+function templateRunsOn(tpl: Template, arch: string | undefined, driver: string): boolean {
+  if (!arch || !tpl.arch_drivers) return true // unknown node arch / template runs anywhere
+  return (tpl.arch_drivers[arch] ?? []).includes(driver)
+}
+
+const FAMILY_ORDER: Family[] = ['linux', 'bsd', 'windows', 'android', 'chromeos', 'browser', 'macos', 'ios']
 const TTL_PRESETS = [0, 1, 4, 8, 24, 72, 168]
 const CIDR = /^(\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?|[0-9a-fA-F:]+(\/\d{1,3})?)$/
 
@@ -71,7 +77,12 @@ function CreateForm({ opts }: { opts: CreateOptions }) {
     return opts.nodes.filter(
       (n) =>
         n.status === 'online' &&
-        n.drivers.some((d) => drivers.includes(d) && (!COUNT_BASED.has(d) || (n.fixed_slots_free[d] ?? 0) > 0)),
+        n.drivers.some(
+          (d) =>
+            drivers.includes(d) &&
+            templateRunsOn(tpl, n.arch, d) &&
+            (!COUNT_BASED.has(d) || (n.fixed_slots_free[d] ?? 0) > 0),
+        ),
     )
   }, [opts.nodes, tpl, driver])
   const node = eligibleNodes.find((n) => n.id === nodeId)

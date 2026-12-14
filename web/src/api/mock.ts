@@ -351,6 +351,7 @@ export async function mockRequest<T>(method: string, fullPath: string, body?: un
         fixed_slots_free: n.name === 'mac-mini' ? { orchard: 2 } : {},
         license_pools: n.capabilities?.license_pools.map((p) => ({ name: p.name, type: p.type, free: p.total - p.in_use })) ?? [],
         host_cores: n.capabilities?.host_cores ?? 0,
+        arch: n.capabilities?.arch ?? '',
       })),
       license_pools: [{ name: 'win-retail-pro', type: 'retail', free: 2 }],
       quota: me.quota,
