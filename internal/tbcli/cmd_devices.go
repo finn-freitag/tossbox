@@ -253,7 +253,7 @@ func cmdCreate(cx *cmdCtx, args []string) error {
 		fmt.Fprintf(cx.Stderr, "Created device %s (%s) from %s, expires %s.\n", d.Name, d.ID, tpl.Name, expiresIn(d, time.Now()))
 	}
 	if *wait {
-		if d, err = cx.waitReady(d, *timeout, *quiet || cx.json || *format != ""); err != nil {
+		if d, err = cx.waitReady(d, *timeout, *quiet); err != nil {
 			return err
 		}
 	}
@@ -432,7 +432,7 @@ func cmdWait(cx *cmdCtx, args []string) error {
 	if err != nil {
 		return err
 	}
-	if d, err = cx.waitReady(d, *timeout, *quiet || cx.json); err != nil {
+	if d, err = cx.waitReady(d, *timeout, *quiet); err != nil {
 		return err
 	}
 	if cx.json {
@@ -534,7 +534,7 @@ func setPower(cx *cmdCtx, args []string, power string) error {
 		if power == "stopped" {
 			check = stoppedCheck
 		}
-		if d, err = cx.waitFor(d, *timeout, map[string]string{"running": "ready", "stopped": "stopped"}[power], cx.json, check); err != nil {
+		if d, err = cx.waitFor(d, *timeout, map[string]string{"running": "ready", "stopped": "stopped"}[power], false, check); err != nil {
 			return err
 		}
 	}
@@ -572,7 +572,7 @@ func cmdRestart(cx *cmdCtx, args []string) error {
 		if d, err = cx.cl.UpdateDevice(cx.ctx, d.ID, map[string]any{"power": "stopped"}); err != nil {
 			return err
 		}
-		if d, err = cx.waitFor(d, *timeout, "stopped", cx.json, stoppedCheck); err != nil {
+		if d, err = cx.waitFor(d, *timeout, "stopped", false, stoppedCheck); err != nil {
 			return err
 		}
 	}
@@ -580,7 +580,7 @@ func cmdRestart(cx *cmdCtx, args []string) error {
 		return err
 	}
 	if *wait {
-		if d, err = cx.waitReady(d, *timeout, cx.json); err != nil {
+		if d, err = cx.waitReady(d, *timeout, false); err != nil {
 			return err
 		}
 	}

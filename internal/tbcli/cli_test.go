@@ -175,13 +175,23 @@ func TestCreateWaitSSH(t *testing.T) {
 	if strings.Contains(strings.Join(e.args, " "), "pw-") {
 		t.Error("password on the command line")
 	}
-	// With keys on the account: plain ssh.
-	f.sshKeys = []string{"ssh-ed25519 AAAA"}
-	ta.execs = nil
+	// Without sshpass on a terminal, the password is shown unless the
+	// account has SSH keys.
+	ta.have["sshpass"] = false
+	ta.terminal = true
 	ta.mustRun(t, "ssh")
-	if ta.execs[0].name != "/usr/bin/ssh" {
-		t.Errorf("exec %s with keys", ta.execs[0].name)
+	if !strings.Contains(ta.errb.String(), "Password for tossbox: pw-") {
+		t.Errorf("no password hint: %s", ta.errb)
 	}
+	f.sshKeys = []string{"ssh-ed25519 AAAA"}
+	ta.mustRun(t, "ssh")
+	if strings.Contains(ta.errb.String(), "pw-") {
+		t.Errorf("password shown although the account has keys: %s", ta.errb)
+	}
+	if code := ta.run("ssh", "--password"); code != ExitUsage {
+		t.Errorf("--password without sshpass: exit %d", code)
+	}
+	ta.terminal = false
 	// The exit code of ssh is passed through.
 	ta.execCode = 42
 	if code := ta.run("ssh", "--", "false"); code != 42 {
@@ -247,7 +257,9 @@ func TestWaitFailureAndTimeout(t *testing.T) {
 	f.readyAfter = 1 << 30
 	ta := newTestApp(t, f)
 	f.addDevice("slow", func(d map[string]any) { d["state"], d["ready"] = "provisioning", false })
-	f.addDevice("broken", func(d map[string]any) { d["state"], d["ready"], d["status_message"] = "failed", false, "image download failed" })
+	f.addDevice("broken", func(d map[string]any) {
+		d["state"], d["ready"], d["status_message"] = "failed", false, "image download failed"
+	})
 	if code := ta.run("wait", "slow", "--timeout", "30ms"); code != ExitTimeout {
 		t.Errorf("timeout: exit %d %s", code, ta.errb)
 	}

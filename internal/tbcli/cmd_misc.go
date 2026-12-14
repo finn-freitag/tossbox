@@ -128,7 +128,7 @@ func backupCreate(cx *cmdCtx, args []string) error {
 		return fmt.Errorf("the server accepted the backup but didn't list it")
 	}
 	if *wait {
-		d, err = cx.waitFor(d, *timeout, "backed up", cx.json, func(d *Device) (bool, error) {
+		d, err = cx.waitFor(d, *timeout, "backed up", false, func(d *Device) (bool, error) {
 			b, err := findBackup(d, id)
 			if err != nil {
 				return false, &exitError{code: ExitDeviceFailed, err: fmt.Errorf("backup %s disappeared", id)}
@@ -247,7 +247,7 @@ func backupRestore(cx *cmdCtx, args []string) error {
 		return err
 	}
 	if *wait {
-		d, err = cx.waitFor(d, *timeout, "restored", cx.json, func(d *Device) (bool, error) {
+		d, err = cx.waitFor(d, *timeout, "restored", false, func(d *Device) (bool, error) {
 			if d.Backups.Restore.Pending {
 				return false, nil
 			}
@@ -370,7 +370,7 @@ func cmdPassword(cx *cmdCtx, args []string) error {
 			return err
 		}
 		if *wait {
-			d, err = cx.waitFor(d, *timeout, "using the new password", cx.json, func(d *Device) (bool, error) {
+			d, err = cx.waitFor(d, *timeout, "using the new password", false, func(d *Device) (bool, error) {
 				return !d.PasswordReset.Pending, nil
 			})
 			if err != nil {

@@ -79,12 +79,12 @@ func (f *fakeAPI) addDeviceLocked(name, tpl string, mut func(d map[string]any)) 
 	exp := created.Add(4 * time.Hour)
 	d := map[string]any{
 		"id": id, "name": name, "hostname": host, "fqdn": host + ".tb.example",
-		"owner":    map[string]any{"id": "u1", "username": "finn"},
-		"node":     map[string]any{"id": "n1", "name": "homelab"},
-		"driver":   "libvirt",
-		"template": map[string]any{"id": tpl, "name": "Debian 13", "family": "linux"},
+		"owner":     map[string]any{"id": "u1", "username": "finn"},
+		"node":      map[string]any{"id": "n1", "name": "homelab"},
+		"driver":    "libvirt",
+		"template":  map[string]any{"id": tpl, "name": "Debian 13", "family": "linux"},
 		"resources": map[string]any{"vcpus": 2, "cpu_cap_percent": 0, "ram_mb": 2048, "storage_gb": 20},
-		"power":    "running", "state": "running", "ready": true, "status_message": "",
+		"power":     "running", "state": "running", "ready": true, "status_message": "",
 		"exposure": "public", "network_policy": "internet",
 		"services": []any{
 			map[string]any{"name": "ssh", "port": 40000, "internal_port": 22, "username": "tossbox", "password": "pw-" + name,

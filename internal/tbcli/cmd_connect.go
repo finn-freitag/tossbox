@@ -52,7 +52,7 @@ func cmdSSH(cx *cmdCtx, args []string) error {
 	fs := cx.flags(false)
 	user := fs.String("user", "", "log in as this user instead of the device user")
 	identity := fs.String("i", "", "private key file (default: the profile's ssh_identity)")
-	forcePw := fs.Bool("password", false, "log in with the device password via sshpass")
+	forcePw := fs.Bool("password", false, "log in with the device password only (needs sshpass)")
 	noPw := fs.Bool("no-password", false, "never use or print the device password")
 	printOnly := fs.Bool("print", false, "print the ssh command instead of running it")
 	noWait := fs.Bool("no-wait", false, "don't wait for the device to become ready")
@@ -131,14 +131,12 @@ func cmdSSH(cx *cmdCtx, args []string) error {
 		switch {
 		case *forcePw && !hasSSHPass:
 			return usageErrorf("--password needs sshpass installed")
-		case *forcePw:
+		case hasSSHPass:
+			// ssh tries keys first; sshpass only answers a password prompt
+			// if one comes (e.g. in CI without the account's private key).
 			usePw = true
-		case id == "" && !cx.userHasSSHKeys():
-			if hasSSHPass {
-				usePw = true
-			} else if cx.StdinIsTerminal() {
-				fmt.Fprintf(cx.Stderr, "Password for %s: %s\n", login, pw)
-			}
+		case id == "" && cx.StdinIsTerminal() && !cx.userHasSSHKeys():
+			fmt.Fprintf(cx.Stderr, "Password for %s: %s\n", login, pw)
 		}
 	}
 	sshPath, err := cx.LookPath("ssh")
@@ -149,7 +147,11 @@ func cmdSSH(cx *cmdCtx, args []string) error {
 	if usePw {
 		sp, _ := cx.LookPath("sshpass")
 		env := append(os.Environ(), "SSHPASS="+pw)
-		a := append([]string{"-e", sshPath, "-o", "PreferredAuthentications=password,keyboard-interactive"}, sshArgs...)
+		a := []string{"-e", sshPath}
+		if *forcePw {
+			a = append(a, "-o", "PreferredAuthentications=password,keyboard-interactive")
+		}
+		a = append(a, sshArgs...)
 		code, err = cx.Exec(sp, a, env)
 	} else {
 		code, err = cx.Exec(sshPath, sshArgs, nil)
