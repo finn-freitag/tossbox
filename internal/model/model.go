@@ -80,6 +80,12 @@ type Settings struct {
 	// PublicADBAllowed: adb has no authentication and gives a root shell on
 	// redroid (a privileged container), so it is off by default.
 	PublicADBAllowed bool `json:"public_adb_allowed"`
+	// NotifyBlockPrivateTargets refuses webhook / ntfy deliveries to
+	// loopback and private addresses (SSRF protection for shared instances).
+	NotifyBlockPrivateTargets bool `json:"notify_block_private_targets"`
+	// NewUserQuota is the quota of users created on their first single
+	// sign-on login.
+	NewUserQuota Quota `json:"new_user_quota"`
 }
 
 // DefaultSettings are used until an admin changes them.
@@ -97,6 +103,7 @@ func DefaultSettings() Settings {
 		APIRequiresTTL:          true,
 		PublicVNCAllowed:        true,
 		PublicADBAllowed:        false,
+		NewUserQuota:            Quota{}.Normalize(),
 	}
 }
 

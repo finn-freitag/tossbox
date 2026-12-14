@@ -349,6 +349,7 @@ func (s *Service) NodeConnected(ctx context.Context, nodeID string, hello *agent
 		w.Devices = append(w.Devices, spec)
 	}
 	s.log.Info("node connected", "node", n.Name, "agent_version", hello.GetAgentVersion(), "devices", len(w.Devices))
+	s.nodeCameOnline(ctx, n)
 	s.publishNode(ctx, nodeID)
 	s.publishNodeDevices(ctx, nodeID)
 	return w, nil
@@ -359,6 +360,7 @@ func (s *Service) NodeDisconnected(nodeID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	s.log.Info("node disconnected", "node", nodeID)
+	s.nodeWentOffline(nodeID)
 	s.publishNode(ctx, nodeID)
 	s.publishNodeDevices(ctx, nodeID)
 }
@@ -428,6 +430,7 @@ func (s *Service) applyStatus(ctx context.Context, d *store.Device, st *agentv1.
 		s.log.Warn("backup status", "device", d.ID, "err", err)
 	}
 	if d2, err := s.store.GetDevice(ctx, d.ID); err == nil {
+		s.notifyStatus(ctx, d, d2, st.GetReady(), st.GetRestoreRevision())
 		s.publishDevice(ctx, d2)
 	}
 }
@@ -450,7 +453,14 @@ func (s *Service) publishNodeDevices(ctx context.Context, nodeID string) {
 		return
 	}
 	nodes := s.nodeIndex(ctx)
+	ids := make([]string, len(devs))
+	for i, d := range devs {
+		ids[i] = d.ID
+	}
+	shares, _ := s.store.ListSharesOfDevices(ctx, ids)
 	for _, d := range devs {
-		s.events.Publish("device", s.viewWith(d, nodes), d.OwnerID, false)
+		v := s.viewWith(d, nodes)
+		s.events.Publish("device", v, d.OwnerID, false)
+		s.publishShared(ctx, d, v, shares[d.ID])
 	}
 }

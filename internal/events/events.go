@@ -68,3 +68,24 @@ func (b *Broker) Publish(typ string, data any, ownerID string, adminOnly bool) {
 		}
 	}
 }
+
+// PublishTo sends an event to the subscribers of exactly one user (admins
+// don't get a copy), e.g. role-adapted device views for share recipients.
+func (b *Broker) PublishTo(typ string, data any, userID string) {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return
+	}
+	ev := Event{Type: typ, Data: raw, OwnerID: userID}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for s := range b.subs {
+		if s.UserID != userID {
+			continue
+		}
+		select {
+		case s.C <- ev:
+		default:
+		}
+	}
+}

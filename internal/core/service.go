@@ -5,6 +5,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"github.com/finn-freitag/tossbox/internal/events"
 	"github.com/finn-freitag/tossbox/internal/gateway"
 	"github.com/finn-freitag/tossbox/internal/model"
+	"github.com/finn-freitag/tossbox/internal/notify"
 	"github.com/finn-freitag/tossbox/internal/pki"
 	"github.com/finn-freitag/tossbox/internal/ports"
 	"github.com/finn-freitag/tossbox/internal/secrets"
@@ -58,6 +60,9 @@ type Service struct {
 	createMu sync.Mutex
 	// gwMu serializes gateway route rebuilds.
 	gwMu sync.Mutex
+
+	// acc: notifications, action links (notifications.go).
+	acc *accounts
 }
 
 // Deps are the service dependencies.
@@ -69,16 +74,26 @@ type Deps struct {
 	Events  *events.Broker
 	CA      *pki.CA
 	Log     *slog.Logger
+
+	// ActionKey signs one-click action links (actiontoken.DeriveKey of the
+	// secret key); nil = random per process.
+	ActionKey []byte
+	// Senders replace notification senders by channel type (tests).
+	Senders map[string]notify.Sender
+	// NotifyRetryDelays between delivery attempts (nil = default).
+	NotifyRetryDelays []time.Duration
 }
 
 // New creates the service. SetLink and SetGateway must be called before use.
 func New(d Deps) *Service {
-	return &Service{
+	s := &Service{
 		cfg: d.Config, store: d.Store, catalog: d.Catalog, box: d.Box, events: d.Events, ca: d.CA,
 		log:   d.Log,
 		ports: ports.Allocator{Start: d.Config.PortRangeStart, End: d.Config.PortRangeEnd},
 		link:  offlineLink{},
 	}
+	s.initAccounts(d)
+	return s
 }
 
 // SetLink sets the node link.
@@ -114,12 +129,16 @@ func (s *Service) Run(ctx context.Context) {
 	gc := time.NewTicker(time.Hour)
 	defer ttl.Stop()
 	defer gc.Stop()
+	s.refreshNotifySettings(ctx)
+	s.acc.notifier.Start(ctx)
 	s.expireDevices(ctx)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ttl.C:
+			s.refreshNotifySettings(ctx)
+			s.NotifyExpiring(ctx)
 			s.expireDevices(ctx)
 			s.RunBackupSchedules(ctx)
 		case <-gc.C:
@@ -138,10 +157,13 @@ func (s *Service) expireDevices(ctx context.Context) {
 	}
 	for _, d := range devs {
 		s.log.Info("device TTL expired, deleting", "device", d.ID, "hostname", d.Hostname)
+		rcpt := s.deviceRecipients(ctx, d)
 		if err := s.deleteDevice(ctx, d); err != nil {
 			s.log.Warn("delete expired device", "device", d.ID, "err", err)
 			continue
 		}
+		s.emitDeviceTo(ctx, rcpt, notify.DeviceExpired, d, notify.SeverityWarning, d.Name+" expired",
+			fmt.Sprintf("The lifetime of %s (%s) ended; the device is being deleted.", d.Name, d.Hostname), nil)
 		s.store.Audit(ctx, "", "device.expire", d.ID, map[string]any{"hostname": d.Hostname})
 	}
 }

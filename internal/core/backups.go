@@ -95,7 +95,7 @@ func (s *Service) backupsSupported(ctx context.Context, d *store.Device) bool {
 }
 
 func (s *Service) backupTarget(ctx context.Context, p Principal, id string) (*store.Device, error) {
-	d, err := s.GetDevice(ctx, p, id)
+	d, _, err := s.AuthorizeDevice(ctx, p, id, RoleManager)
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +156,7 @@ func (s *Service) CreateBackup(ctx context.Context, p Principal, id, name string
 
 // DeleteBackup deletes a backup (also on the node).
 func (s *Service) DeleteBackup(ctx context.Context, p Principal, id, backupID string) (*DeviceView, error) {
-	d, err := s.GetDevice(ctx, p, id)
+	d, _, err := s.AuthorizeDevice(ctx, p, id, RoleManager)
 	if err != nil {
 		return nil, err
 	}
@@ -197,6 +197,10 @@ func (s *Service) RestoreBackup(ctx context.Context, p Principal, id, backupID s
 	if err := s.store.RequestRestore(ctx, d.ID, backupID); err != nil {
 		return nil, notFoundAsDeleting(err)
 	}
+	// The device becomes ready again after the restore: notify then.
+	if err := s.store.RearmReadyNotification(ctx, d.ID); err != nil {
+		s.log.Warn("rearm ready notification", "device", d.ID, "err", err)
+	}
 	s.store.Audit(ctx, p.User.ID, "device.backup_restore", d.ID, map[string]any{"hostname": d.Hostname, "backup": backupID})
 	return s.afterBackupChange(ctx, d.ID)
 }
@@ -214,7 +218,7 @@ func (s *Service) SetBackupSchedule(ctx context.Context, p Principal, id string,
 	var d *store.Device
 	var err error
 	if req.IntervalHours == 0 {
-		d, err = s.GetDevice(ctx, p, id) // turning it off works without support
+		d, _, err = s.AuthorizeDevice(ctx, p, id, RoleManager) // turning it off works without support
 	} else {
 		d, err = s.backupTarget(ctx, p, id)
 	}

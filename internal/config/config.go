@@ -62,6 +62,13 @@ type Config struct {
 	AdminUsername string
 	AdminPassword string
 
+	// SMTP for email notifications, OIDC for single sign-on.
+	SMTP SMTP
+	OIDC OIDC
+	// DisablePasswordLogin turns the local username/password login off
+	// (TOSSBOX_PASSWORD_LOGIN=false); API tokens keep working.
+	DisablePasswordLogin bool
+
 	SessionTTL    time.Duration
 	SecureCookies bool
 	LogLevel      string
@@ -150,6 +157,9 @@ func Load() (*Config, error) {
 			p = netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen())
 		}
 		c.TrustedProxies = append(c.TrustedProxies, p.Masked())
+	}
+	if err := c.loadAccounts(); err != nil {
+		return nil, err
 	}
 	return c, nil
 }

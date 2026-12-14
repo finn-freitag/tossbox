@@ -84,6 +84,15 @@ type DeviceView struct {
 	PasswordReset PasswordResetView `json:"password_reset"`
 	// Backups of the device (stored on its node) and their schedule.
 	Backups BackupsView `json:"backups"`
+	// Access is the caller's role on the device: owner, admin, manager,
+	// user or viewer (see DeviceRole).
+	Access string `json:"access"`
+	// Shared: the device belongs to someone else and is shared with the caller.
+	Shared bool `json:"shared"`
+	// Shares of the device (only for its owner and admins).
+	Shares []store.DeviceShare `json:"shares,omitempty"`
+	// MaxTTLHours is the owner's TTL limit (0 = none); extending stops there.
+	MaxTTLHours int `json:"max_ttl_hours"`
 }
 
 // PasswordResetView is the password reset state of a device.
@@ -146,7 +155,7 @@ func (s *Service) viewWith(d *store.Device, nodes map[string]nodeInfo) *DeviceVi
 		License:  LicenseView{Mode: d.LicenseMode, Pool: d.LicensePool},
 		TTLHours: d.TTLHours, ExpiresAt: d.ExpiresAt, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
 		Params: d.Params, Services: []ServiceView{},
-		NetworkPolicy: d.NetworkPolicy, GPU: d.GPU,
+		NetworkPolicy: d.NetworkPolicy, GPU: d.GPU, Access: RoleOwner.String(),
 	}
 	if v.License.Mode == "" {
 		v.License.Mode = "none"
@@ -215,12 +224,13 @@ func (s *Service) viewWith(d *store.Device, nodes map[string]nodeInfo) *DeviceVi
 func (s *Service) publishDevice(ctx context.Context, d *store.Device) *DeviceView {
 	v := s.view(ctx, d)
 	s.events.Publish("device", v, d.OwnerID, false)
+	s.publishSharedDevice(ctx, d, v)
 	return v
 }
 
 // RDPFile returns a .rdp file for the device.
 func (s *Service) RDPFile(ctx context.Context, p Principal, id string) (string, string, error) {
-	d, err := s.GetDevice(ctx, p, id)
+	d, _, err := s.AuthorizeDevice(ctx, p, id, RoleUser)
 	if err != nil {
 		return "", "", err
 	}
@@ -245,7 +255,7 @@ func (s *Service) RDPFile(ctx context.Context, p Principal, id string) (string, 
 
 // SSHConfig returns an OpenSSH config snippet for the device.
 func (s *Service) SSHConfig(ctx context.Context, p Principal, id string) (string, error) {
-	d, err := s.GetDevice(ctx, p, id)
+	d, _, err := s.AuthorizeDevice(ctx, p, id, RoleUser)
 	if err != nil {
 		return "", err
 	}
@@ -298,7 +308,7 @@ func (s *Service) GuacamoleURL(ctx context.Context, p Principal, id, service str
 	if !s.cfg.GuacamoleEnabled() {
 		return "", model.Errf(model.CodeNotFound, "guacamole is not configured")
 	}
-	d, err := s.GetDevice(ctx, p, id)
+	d, _, err := s.AuthorizeDevice(ctx, p, id, RoleUser)
 	if err != nil {
 		return "", err
 	}

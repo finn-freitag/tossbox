@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/finn-freitag/tossbox/internal/actiontoken"
 	"github.com/finn-freitag/tossbox/internal/api"
 	"github.com/finn-freitag/tossbox/internal/catalog"
 	"github.com/finn-freitag/tossbox/internal/config"
@@ -80,7 +81,14 @@ func run() error {
 
 	cat := catalog.New(cfg.TemplateSources)
 	broker := events.NewBroker()
-	svc := core.New(core.Deps{Config: cfg, Store: st, Catalog: cat, Box: box, Events: broker, CA: ca, Log: log})
+	svc := core.New(core.Deps{Config: cfg, Store: st, Catalog: cat, Box: box, Events: broker, CA: ca, Log: log,
+		ActionKey: actiontoken.DeriveKey(key)})
+	if cfg.OIDC.Enabled() {
+		log.Info("single sign-on enabled", "issuer", cfg.OIDC.Issuer, "password_login", !cfg.DisablePasswordLogin)
+	}
+	if cfg.SMTP.Host != "" {
+		log.Info("email notifications enabled", "smtp_host", cfg.SMTP.Host)
+	}
 
 	if createdAdmin, err := svc.EnsureAdmin(ctx, cfg.AdminUsername, cfg.AdminPassword); err != nil {
 		return err

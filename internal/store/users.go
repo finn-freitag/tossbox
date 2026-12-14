@@ -17,13 +17,21 @@ type User struct {
 	ADBKeys      []string
 	Quota        model.Quota
 	CreatedAt    time.Time
+	// Email is set by admins or from a verified single sign-on claim.
+	Email string
+	// NotifyLeadMinutes: how long before a device expires the user is warned.
+	NotifyLeadMinutes int
 }
 
-const userCols = `id, username, password_hash, role, ssh_keys, adb_keys, quota, created_at`
+// HasPassword reports whether the user can log in with a local password
+// (single sign-on users created on first login have none).
+func (u *User) HasPassword() bool { return u.PasswordHash != "" }
+
+const userCols = `id, username, password_hash, role, ssh_keys, adb_keys, quota, created_at, email, notify_expiry_lead_minutes`
 
 func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	u := &User{}
-	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.SSHKeys, &u.ADBKeys, &u.Quota, &u.CreatedAt); err != nil {
+	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.SSHKeys, &u.ADBKeys, &u.Quota, &u.CreatedAt, &u.Email, &u.NotifyLeadMinutes); err != nil {
 		return nil, mapErr(err)
 	}
 	if u.SSHKeys == nil {
@@ -45,8 +53,9 @@ func (s *Store) CreateUser(ctx context.Context, u *User) error {
 		u.ADBKeys = []string{}
 	}
 	err := s.pool.QueryRow(ctx,
-		`INSERT INTO users (id, username, password_hash, role, ssh_keys, adb_keys, quota) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING created_at`,
-		u.ID, u.Username, u.PasswordHash, u.Role, u.SSHKeys, u.ADBKeys, u.Quota.Normalize()).Scan(&u.CreatedAt)
+		`INSERT INTO users (id, username, password_hash, role, ssh_keys, adb_keys, quota, email) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+		RETURNING created_at, notify_expiry_lead_minutes`,
+		u.ID, u.Username, u.PasswordHash, u.Role, u.SSHKeys, u.ADBKeys, u.Quota.Normalize(), u.Email).Scan(&u.CreatedAt, &u.NotifyLeadMinutes)
 	return mapErr(err)
 }
 
@@ -85,13 +94,15 @@ func (s *Store) CountUsers(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// UpdateUser writes password hash, role, ssh/adb keys and quota.
+// UpdateUser writes password hash, role, ssh/adb keys, quota, email and
+// the notification lead time.
 func (s *Store) UpdateUser(ctx context.Context, u *User) error {
 	if u.ADBKeys == nil {
 		u.ADBKeys = []string{}
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE users SET password_hash=$2, role=$3, ssh_keys=$4, quota=$5, adb_keys=$6 WHERE id=$1`,
-		u.ID, u.PasswordHash, u.Role, u.SSHKeys, u.Quota.Normalize(), u.ADBKeys)
+	tag, err := s.pool.Exec(ctx, `UPDATE users SET password_hash=$2, role=$3, ssh_keys=$4, quota=$5, adb_keys=$6, email=$7,
+		notify_expiry_lead_minutes=$8 WHERE id=$1`,
+		u.ID, u.PasswordHash, u.Role, u.SSHKeys, u.Quota.Normalize(), u.ADBKeys, u.Email, u.NotifyLeadMinutes)
 	if err != nil {
 		return mapErr(err)
 	}

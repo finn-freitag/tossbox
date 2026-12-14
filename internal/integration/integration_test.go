@@ -101,7 +101,9 @@ type env struct {
 	svc      *core.Service
 }
 
-func setup(t *testing.T) *env {
+// setup starts the dashboard against a fresh database; opts may adjust the
+// configuration and service dependencies.
+func setup(t *testing.T, opts ...func(*config.Config, *core.Deps)) *env {
 	dbURL := testDB(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -139,7 +141,11 @@ func setup(t *testing.T) *env {
 		DefaultResources: catalog.Resources{VCPUs: 1, RAMMB: 1024},
 		Images:           map[string]catalog.Image{"browser": {URL: "docker://jlesage/firefox", Format: "container"}},
 	})
-	svc := core.New(core.Deps{Config: cfg, Store: st, Catalog: cat, Box: box, Events: events.NewBroker(), CA: ca, Log: log})
+	deps := core.Deps{Config: cfg, Store: st, Catalog: cat, Box: box, Events: events.NewBroker(), CA: ca, Log: log}
+	for _, o := range opts {
+		o(cfg, &deps)
+	}
+	svc := core.New(deps)
 	if _, err := svc.EnsureAdmin(ctx, "admin", "adminpass"); err != nil {
 		t.Fatal(err)
 	}
