@@ -40,6 +40,8 @@ type NodeView struct {
 	Capabilities model.NodeCapabilities `json:"capabilities"`
 	Allocated    NodeAllocated          `json:"allocated"`
 	Usage        model.NodeUsage        `json:"usage"`
+	// Draining: no new devices are placed on the node.
+	Draining bool `json:"draining"`
 }
 
 // NodeTokenResponse is returned when creating a node or regenerating its token.
@@ -78,6 +80,7 @@ func (s *Service) nodeViewWith(n *store.Node, devs []*store.Device, st model.Set
 		Capabilities: parseCaps(n.Capabilities),
 		Allocated:    NodeAllocated{VCPUs: a.VCPUs, CPUPercent: a.CPUPercent, RAMMB: a.RAMMB, StorageGB: a.StorageGB, Devices: a.Devices},
 		Usage:        parseUsage(n.Usage),
+		Draining:     n.Draining,
 	}
 }
 
@@ -201,6 +204,7 @@ func (s *Service) RegenerateNodeToken(ctx context.Context, p Principal, id strin
 		return nil, err
 	}
 	s.link.Disconnect(id)
+	s.store.RevokeNodeArtifactTokens(ctx, id)
 	s.store.Audit(ctx, p.User.ID, "node.token", id, nil)
 	nv, err := s.GetNode(ctx, id)
 	if err != nil {
@@ -288,6 +292,10 @@ func CapsFromProto(c *agentv1.Capabilities) model.NodeCapabilities {
 			FixedSlots: int(d.GetFixedSlots()), Healthy: d.GetHealthy(), Message: d.GetMessage(), PhysicalDevices: []model.PhysicalDevice{},
 			NetworkPolicies: nz(d.GetNetworkPolicies()), GPUMode: d.GetGpuMode(), GPUSlots: int(d.GetGpuSlots()),
 			GPUFamilies: nz(d.GetGpuFamilies()), PasswordReset: d.GetPasswordReset(), Backups: d.GetBackups(),
+			BackupArtifacts: d.GetBackupArtifacts(), ImageCapture: d.GetImageCapture(),
+		}
+		if r := d.GetResize(); r != nil {
+			di.Resize = model.ResizeCapabilities{CPURAM: r.GetCpuRam(), CPURAMLive: r.GetCpuRamLive(), Disk: r.GetDisk(), DiskLive: r.GetDiskLive()}
 		}
 		for _, pd := range d.GetPhysicalDevices() {
 			di.PhysicalDevices = append(di.PhysicalDevices, model.PhysicalDevice{Serial: pd.GetSerial(), Family: pd.GetFamily(), Model: pd.GetModel(), Available: pd.GetAvailable()})
@@ -348,6 +356,13 @@ func (s *Service) NodeConnected(ctx context.Context, nodeID string, hello *agent
 		}
 		w.Devices = append(w.Devices, spec)
 	}
+	// Devices being moved onto this node.
+	for _, spec := range s.moveTargetSpecs(ctx, nodeID) {
+		if st, ok := reported[spec.GetDeviceId()]; ok {
+			s.moveTargetStatus(ctx, nodeID, st)
+		}
+		w.Devices = append(w.Devices, spec)
+	}
 	s.log.Info("node connected", "node", n.Name, "agent_version", hello.GetAgentVersion(), "devices", len(w.Devices))
 	s.publishNode(ctx, nodeID)
 	s.publishNodeDevices(ctx, nodeID)
@@ -390,6 +405,9 @@ func (s *Service) NodeCapabilitiesChanged(ctx context.Context, nodeID string, c 
 // NodeDeviceStatus handles a DeviceStatus from an agent.
 func (s *Service) NodeDeviceStatus(ctx context.Context, nodeID string, st *agentv1.DeviceStatus) {
 	d, err := s.store.GetDevice(ctx, st.GetDeviceId())
+	if err == nil && d.NodeID != nodeID && s.moveTargetStatus(ctx, nodeID, st) {
+		return
+	}
 	if errors.Is(err, store.ErrNotFound) || (err == nil && d.NodeID != nodeID) {
 		// Unknown to us: make sure the agent cleans it up.
 		if st.GetState() != agentv1.DeviceState_DEVICE_STATE_DESTROYED {
@@ -420,12 +438,18 @@ func (s *Service) applyStatus(ctx context.Context, d *store.Device, st *agentv1.
 		MemoryUsedMB: st.GetMemoryUsedMb(), CPUUsedPercent: st.GetCpuUsedPercent(),
 		PasswordRevision: st.GetPasswordRevision(), PasswordError: st.GetPasswordError(),
 		RestoreRevision: st.GetRestoreRevision(), RestoreError: st.GetRestoreError(),
+		AppliedRes: appliedResources(st.GetAppliedResources()), ResourcesPending: st.GetResourcesPending(), ResizeError: st.GetResizeError(),
 	})
 	if err != nil || !ok {
 		return
 	}
 	if err := s.store.UpdateBackupStatuses(ctx, d.ID, backupStatuses(st.GetBackups())); err != nil {
 		s.log.Warn("backup status", "device", d.ID, "err", err)
+	}
+	if s.applyStatusV09(ctx, d, st, state) {
+		if d2, err := s.store.GetDevice(ctx, d.ID); err == nil {
+			s.pushDevice(d2)
+		}
 	}
 	if d2, err := s.store.GetDevice(ctx, d.ID); err == nil {
 		s.publishDevice(ctx, d2)

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/finn-freitag/tossbox/internal/api"
+	"github.com/finn-freitag/tossbox/internal/artifactstore"
 	"github.com/finn-freitag/tossbox/internal/catalog"
 	"github.com/finn-freitag/tossbox/internal/config"
 	"github.com/finn-freitag/tossbox/internal/core"
@@ -78,9 +79,15 @@ func run() error {
 	}
 	defer st.Close()
 
+	blobs, err := artifactstore.New(ctx, cfg.Artifacts)
+	if err != nil {
+		return fmt.Errorf("artifact storage: %w", err)
+	}
+	log.Info("artifact storage ready", "backend", blobs.Backend())
+
 	cat := catalog.New(cfg.TemplateSources)
 	broker := events.NewBroker()
-	svc := core.New(core.Deps{Config: cfg, Store: st, Catalog: cat, Box: box, Events: broker, CA: ca, Log: log})
+	svc := core.New(core.Deps{Config: cfg, Store: st, Catalog: cat, Box: box, Events: broker, CA: ca, Log: log, Artifacts: blobs})
 
 	if createdAdmin, err := svc.EnsureAdmin(ctx, cfg.AdminUsername, cfg.AdminPassword); err != nil {
 		return err

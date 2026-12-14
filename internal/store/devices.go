@@ -68,10 +68,21 @@ type Device struct {
 	BackupKeep          int
 	BackupNextAt        *time.Time
 	Backups             []Backup // oldest first
-	Deleting            bool
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
-	Services            []Service
+	// BackupExport: scheduled backups are exported off the node too.
+	BackupExport bool
+	// RestoreArtifactID: the restore request is from this artifact (not a local backup).
+	RestoreArtifactID string
+	// Resize: what the node reports the device has (nil = unknown), whether
+	// Res waits for the next stop, why it isn't applied.
+	AppliedRes       *model.Resources
+	ResourcesPending bool
+	ResizeError      string
+	// RestartPending: stop and start the device again (apply a resize now).
+	RestartPending bool
+	Deleting       bool
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+	Services       []Service
 }
 
 // Service returns the named service or nil.
@@ -93,10 +104,15 @@ const deviceSelect = `SELECT d.id, d.owner_id, u.username, coalesce(d.node_id::t
 	d.restore_revision, d.restore_backup_id, d.restore_applied_revision, d.restore_error,
 	d.backup_interval_hours, d.backup_keep, d.backup_next_at,
 	coalesce((SELECT json_agg(json_build_object('id', b.id, 'name', b.name, 'scheduled', b.scheduled, 'state', b.state,
-	          'message', b.message, 'error', b.error, 'size_mb', b.size_mb, 'created_at', b.created_at, 'captured_at', b.captured_at)
+	          'message', b.message, 'error', b.error, 'size_mb', b.size_mb, 'created_at', b.created_at, 'captured_at', b.captured_at,
+	          'node_id', coalesce(b.node_id::text, ''), 'internal', b.internal,
+	          'export', (SELECT json_build_object('artifact_id', a.id, 'state', a.state, 'message', a.message, 'error', a.error,
+	                     'done_bytes', a.done_bytes, 'total_bytes', a.total_bytes, 'size_bytes', a.size_bytes)
+	                     FROM artifacts a WHERE a.id = b.artifact_id))
 	          ORDER BY b.created_at, b.id) FROM device_backups b WHERE b.device_id = d.id), '[]'),
 	coalesce((SELECT json_agg(json_build_array(s.name, s.internal_port, s.public_port) ORDER BY s.public_port)
-	          FROM device_services s WHERE s.device_id = d.id), '[]')
+	          FROM device_services s WHERE s.device_id = d.id), '[]'),
+	d.backup_export, coalesce(d.restore_artifact_id::text, ''), d.applied_resources, d.resources_pending, d.resize_error, d.restart_pending
 	FROM devices d JOIN users u ON u.id = d.owner_id LEFT JOIN license_leases l ON l.device_id = d.id`
 
 func scanDevice(row interface{ Scan(...any) error }) (*Device, error) {
@@ -109,7 +125,8 @@ func scanDevice(row interface{ Scan(...any) error }) (*Device, error) {
 		&d.Revision, &d.Deleting, &d.CreatedAt, &d.UpdatedAt, &d.ADBKeys, &d.NetworkPolicy, &d.GPU, &d.MemoryUsedMB, &d.CPUUsedPercent, &d.UsageAt,
 		&d.PasswordRevision, &d.PasswordAppliedRevision, &d.PasswordError,
 		&d.RestoreRevision, &d.RestoreBackupID, &d.RestoreAppliedRevision, &d.RestoreError,
-		&d.BackupIntervalHours, &d.BackupKeep, &d.BackupNextAt, &d.Backups, &svcs)
+		&d.BackupIntervalHours, &d.BackupKeep, &d.BackupNextAt, &d.Backups, &svcs,
+		&d.BackupExport, &d.RestoreArtifactID, &d.AppliedRes, &d.ResourcesPending, &d.ResizeError, &d.RestartPending)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -220,12 +237,14 @@ func (s *Store) InsertDevice(ctx context.Context, d *Device) error {
 		}
 		err := tx.QueryRow(ctx, `INSERT INTO devices (id, owner_id, node_id, driver, template_id, template_name, template_family,
 			template_spec, name, hostname, vcpus, cpu_cap_percent, ram_mb, storage_gb, power, state, status_message, exposure, allowlist,
-			license_mode, license_key_enc, username, password_enc, ssh_keys, params, ttl_hours, expires_at, revision, adb_keys, network_policy, gpu)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31)
+			license_mode, license_key_enc, username, password_enc, ssh_keys, params, ttl_hours, expires_at, revision, adb_keys, network_policy, gpu,
+			restore_revision, restore_artifact_id, password_revision)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34)
 			RETURNING created_at, updated_at`,
 			d.ID, d.OwnerID, node, d.Driver, d.TemplateID, d.TemplateName, d.TemplateFamily, d.TemplateSpec, d.Name, d.Hostname,
 			d.Res.VCPUs, d.Res.CPUCapPercent, d.Res.RAMMB, d.Res.StorageGB, d.Power, d.State, d.StatusMessage, d.Exposure, d.Allowlist,
 			d.LicenseMode, d.LicenseKeyEnc, d.Username, d.PasswordEnc, d.SSHKeys, d.Params, d.TTLHours, d.ExpiresAt, d.Revision, d.ADBKeys, d.NetworkPolicy, d.GPU,
+			d.RestoreRevision, nullID(d.RestoreArtifactID), d.PasswordRevision,
 		).Scan(&d.CreatedAt, &d.UpdatedAt)
 		if err != nil {
 			return mapErr(err)
@@ -260,6 +279,10 @@ type DeviceStatus struct {
 	// RestoreRevision is the last restore revision the node applied.
 	RestoreRevision int64
 	RestoreError    string
+	// Resize state (AppliedRes nil = not reported).
+	AppliedRes       *model.Resources
+	ResourcesPending bool
+	ResizeError      string
 }
 
 // UpdateDeviceStatus stores the agent-reported status. It returns false if
@@ -267,9 +290,10 @@ type DeviceStatus struct {
 func (s *Store) UpdateDeviceStatus(ctx context.Context, id string, st DeviceStatus) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE devices SET state=$2, ready=$3, status_message=$4, internal_ip=$5, storage_used_mb=$6,
 		memory_used_mb=$7, cpu_used_percent=$8, usage_at=now(), password_applied_revision=$9, password_error=$10,
-		restore_applied_revision=$11, restore_error=$12, updated_at=now() WHERE id=$1`,
+		restore_applied_revision=$11, restore_error=$12, applied_resources=coalesce($13, applied_resources), resources_pending=$14,
+		resize_error=$15, updated_at=now() WHERE id=$1`,
 		id, st.State, st.Ready, st.Message, st.InternalIP, st.StorageUsedMB, st.MemoryUsedMB, st.CPUUsedPercent, st.PasswordRevision, st.PasswordError,
-		st.RestoreRevision, st.RestoreError)
+		st.RestoreRevision, st.RestoreError, st.AppliedRes, st.ResourcesPending, st.ResizeError)
 	if err != nil {
 		return false, err
 	}
@@ -306,8 +330,9 @@ func (s *Store) UpdateDevice(ctx context.Context, id string, u DeviceUpdate) err
 	if u.Allowlist != nil {
 		d.Allowlist = *u.Allowlist
 	}
+	// A manual power change ends a pending restart (resize).
 	_, err = s.pool.Exec(ctx, `UPDATE devices SET name=$2, power=$3, ttl_hours=$4, expires_at=$5, allowlist=$6,
-		revision=revision+1, updated_at=now() WHERE id=$1`, id, d.Name, d.Power, d.TTLHours, d.ExpiresAt, d.Allowlist)
+		restart_pending = restart_pending AND power = $3, revision=revision+1, updated_at=now() WHERE id=$1`, id, d.Name, d.Power, d.TTLHours, d.ExpiresAt, d.Allowlist)
 	return mapErr(err)
 }
 
@@ -335,4 +360,30 @@ func (s *Store) MarkDeleting(ctx context.Context, id string) error {
 func (s *Store) DeleteDevice(ctx context.Context, id string) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM devices WHERE id=$1`, id)
 	return mapErr(err)
+}
+
+// UpdateResources stores new requested resources (resize) and bumps the
+// revision. With restart set, the device is stopped now and started again
+// by the dashboard once it is stopped (restart_pending).
+func (s *Store) UpdateResources(ctx context.Context, id string, r model.Resources, restart bool) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE devices SET vcpus=$2, ram_mb=$3, storage_gb=$4, cpu_cap_percent=$5,
+		restart_pending = restart_pending OR $6, power = CASE WHEN $6 THEN 'stopped' ELSE power END,
+		revision=revision+1, updated_at=now() WHERE id=$1 AND NOT deleting`, id, r.VCPUs, r.RAMMB, r.StorageGB, r.CPUCapPercent, restart)
+	if err != nil {
+		return mapErr(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// FinishRestart starts a device that was stopped for a restart.
+func (s *Store) FinishRestart(ctx context.Context, id string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE devices SET restart_pending=false, power='running', revision=revision+1, updated_at=now()
+		WHERE id=$1 AND restart_pending AND NOT deleting`, id)
+	if err != nil {
+		return false, mapErr(err)
+	}
+	return tag.RowsAffected() > 0, nil
 }

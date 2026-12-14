@@ -1,6 +1,7 @@
 // Package grpcserver implements the agent-facing gRPC API: Enrollment.Enroll
-// (token + CSR, no client cert) and NodeControl.Connect (mTLS, one
-// long-lived bidirectional stream per node). It also implements core.NodeLink.
+// (token + CSR, no client cert), NodeControl.Connect (mTLS, one
+// long-lived bidirectional stream per node) and Artifacts.Upload/Download
+// (mTLS plus a transfer token from the spec). It also implements core.NodeLink.
 package grpcserver
 
 import (
@@ -36,6 +37,7 @@ var (
 type Server struct {
 	agentv1.UnimplementedEnrollmentServer
 	agentv1.UnimplementedNodeControlServer
+	agentv1.UnimplementedArtifactsServer
 
 	core *core.Service
 	ca   *pki.CA
@@ -82,6 +84,7 @@ func New(c *core.Service, ca *pki.CA, hosts []string, log *slog.Logger) (*Server
 	)
 	agentv1.RegisterEnrollmentServer(s.grpc, s)
 	agentv1.RegisterNodeControlServer(s.grpc, s)
+	agentv1.RegisterArtifactsServer(s.grpc, s)
 	return s, nil
 }
 

@@ -91,8 +91,46 @@ func DefaultServicesFor(t *catalog.Template, st model.Settings) []string {
 	return out
 }
 
+// deviceOrigin describes how a device is created besides its template:
+// from a catalog template (zero value), a personal template (an image
+// artifact) or an off-node backup (restore from an artifact).
+type deviceOrigin struct {
+	// QuotaTemplateID is checked against the allowed templates (personal
+	// templates: the template they are based on).
+	QuotaTemplateID string
+	// RestoreArtifactID: create the device from this backup artifact.
+	RestoreArtifactID string
+	// PasswordEnc / Username: keep the source device's credentials.
+	PasswordEnc string
+	Username    string
+	Backend     string
+	// Need*: the driver on the node must have these features.
+	NeedBackupArtifacts bool
+	NeedImageCapture    bool
+}
+
 // CreateDevice validates, schedules and creates a device.
 func (s *Service) CreateDevice(ctx context.Context, p Principal, req CreateDeviceRequest) (*DeviceView, error) {
+	tpl, origin, err := s.resolveTemplate(ctx, p, req.TemplateID)
+	if err != nil {
+		return nil, err
+	}
+	return s.createDevice(ctx, p, req, tpl, origin)
+}
+
+// resolveTemplate looks up a catalog template or a personal one ("user:<id>").
+func (s *Service) resolveTemplate(ctx context.Context, p Principal, id string) (*catalog.Template, deviceOrigin, error) {
+	if strings.HasPrefix(id, userTemplatePrefix) {
+		return s.userTemplateForCreate(ctx, p, strings.TrimPrefix(id, userTemplatePrefix))
+	}
+	tpl, ok := s.catalog.Get(id)
+	if !ok {
+		return nil, deviceOrigin{}, model.Errf(model.CodeValidation, "unknown template %q (GET /api/templates lists the available ones)", id)
+	}
+	return tpl, deviceOrigin{}, nil
+}
+
+func (s *Service) createDevice(ctx context.Context, p Principal, req CreateDeviceRequest, tpl *catalog.Template, origin deviceOrigin) (*DeviceView, error) {
 	u := p.User
 	st, err := s.store.GetSettings(ctx)
 	if err != nil {
@@ -111,12 +149,12 @@ func (s *Service) CreateDevice(ctx context.Context, p Principal, req CreateDevic
 	if hostname.IsReserved(host, s.reservedLabel()) {
 		return nil, model.Errf(model.CodeConflict, "hostname %q is reserved", host)
 	}
-	tpl, ok := s.catalog.Get(req.TemplateID)
-	if !ok {
-		return nil, model.Errf(model.CodeValidation, "unknown template %q (GET /api/templates lists the available ones)", req.TemplateID)
+	quotaTpl := tpl.ID
+	if origin.QuotaTemplateID != "" {
+		quotaTpl = origin.QuotaTemplateID
 	}
-	if !model.Allows(u.Quota.AllowedTemplates, tpl.ID) {
-		return nil, model.Errf(model.CodeForbidden, "you may not use template %s (allowed: %s)", tpl.ID, strings.Join(u.Quota.AllowedTemplates, ", "))
+	if !model.Allows(u.Quota.AllowedTemplates, quotaTpl) {
+		return nil, model.Errf(model.CodeForbidden, "you may not use template %s (allowed: %s)", quotaTpl, strings.Join(u.Quota.AllowedTemplates, ", "))
 	}
 	var drivers []string
 	if req.Driver != "" {
@@ -290,9 +328,13 @@ func (s *Service) CreateDevice(ctx context.Context, p Principal, req CreateDevic
 		Family: tpl.Family, Arch: tpl.Arch, Drivers: drivers, NodeID: req.NodeID,
 		Res: resources, Services: services, LicensePool: licensePool,
 		NetworkPolicy: req.NetworkPolicy, GPU: wantGPU, Images: map[string]string{},
+		Backend: origin.Backend, NeedBackupArtifacts: origin.NeedBackupArtifacts, NeedImageCapture: origin.NeedImageCapture,
 	}
-	for drv, img := range tpl.Images {
-		sreq.Images[drv] = img.URL
+	if origin.RestoreArtifactID == "" {
+		// Restored devices don't use the template image.
+		for drv, img := range tpl.Images {
+			sreq.Images[drv] = img.URL
+		}
 	}
 	place, err := scheduler.Pick(snaps, sreq, st)
 	if err != nil && wantGPU && req.GPU == nil && gpuMode == "recommended" {
@@ -336,6 +378,9 @@ func (s *Service) CreateDevice(ctx context.Context, p Principal, req CreateDevic
 	if err != nil {
 		return nil, err
 	}
+	if origin.PasswordEnc != "" {
+		pwEnc = origin.PasswordEnc
+	}
 	keyEnc, err := s.box.Encrypt(licenseKey)
 	if err != nil {
 		return nil, err
@@ -359,6 +404,18 @@ func (s *Service) CreateDevice(ctx context.Context, p Principal, req CreateDevic
 		Username: tpl.DefaultUser, PasswordEnc: pwEnc, SSHKeys: u.SSHKeys, ADBKeys: u.ADBKeys, Params: req.Params,
 		TTLHours: req.TTLHours, ExpiresAt: expires, Revision: 1,
 		NetworkPolicy: req.NetworkPolicy, GPU: wantGPU,
+	}
+	if origin.Username != "" {
+		d.Username = origin.Username
+	}
+	if origin.RestoreArtifactID != "" {
+		d.RestoreRevision, d.RestoreArtifactID = 1, origin.RestoreArtifactID
+		d.StatusMessage = "Scheduled (restore from backup)"
+		// The restored password counts as revision 0 on the node: drivers
+		// that can reset passwords apply the (same) stored password again.
+		if n, err := s.store.GetNode(ctx, place.NodeID); err == nil && driverResets(parseCaps(n.Capabilities), place.Driver) {
+			d.PasswordRevision = 1
+		}
 	}
 	for i, svc := range services {
 		d.Services = append(d.Services, store.Service{Name: svc, InternalPort: tpl.ServicePort(svc), PublicPort: pts[i]})
@@ -516,6 +573,9 @@ func (s *Service) UpdateDevice(ctx context.Context, p Principal, id string, req 
 	}
 	var up store.DeviceUpdate
 	if req.Power != nil {
+		if err := s.checkNotMoving(ctx, d); err != nil {
+			return nil, err
+		}
 		if *req.Power != model.PowerRunning && *req.Power != model.PowerStopped {
 			return nil, model.Errf(model.CodeValidation, "power must be running or stopped")
 		}
@@ -586,6 +646,9 @@ func (s *Service) ResetDevicePassword(ctx context.Context, p Principal, id strin
 	}
 	if !hasCredentials(d) {
 		return nil, model.Errf(model.CodeValidation, "%s devices have no password", d.TemplateName)
+	}
+	if err := s.checkNotMoving(ctx, d); err != nil {
+		return nil, err
 	}
 	if !s.passwordResetSupported(ctx, d) {
 		return nil, model.Errf(model.CodeConflict, "the %s driver on this device's node cannot change passwords of existing devices (it needs a newer tb-agent)", d.Driver)
@@ -663,6 +726,7 @@ func (s *Service) DeleteDevice(ctx context.Context, p Principal, id string) erro
 }
 
 func (s *Service) deleteDevice(ctx context.Context, d *store.Device) error {
+	s.cancelMoveForDelete(ctx, d)
 	// A device on a node that never enrolled can't exist anywhere: drop it now.
 	if d.NodeID == "" {
 		return s.removeDevice(ctx, d)
@@ -674,6 +738,9 @@ func (s *Service) deleteDevice(ctx context.Context, d *store.Device) error {
 	if err := s.store.MarkDeleting(ctx, d.ID); err != nil {
 		return err
 	}
+	if err := s.store.RevokeDeviceArtifactTokens(ctx, d.ID, ""); err != nil {
+		s.log.Warn("revoke artifact tokens", "device", d.ID, "err", err)
+	}
 	s.link.Send(d.NodeID, &agentv1.DashboardMessage{Msg: &agentv1.DashboardMessage_DeleteDevice{DeleteDevice: &agentv1.DeleteDevice{DeviceId: d.ID}}})
 	s.SyncGateway(ctx)
 	if d2, err := s.store.GetDevice(ctx, d.ID); err == nil {
@@ -684,6 +751,7 @@ func (s *Service) deleteDevice(ctx context.Context, d *store.Device) error {
 
 // removeDevice deletes the row (freeing ports and lease) and notifies clients.
 func (s *Service) removeDevice(ctx context.Context, d *store.Device) error {
+	s.deviceArtifactsGone(ctx, d)
 	if err := s.store.DeleteDevice(ctx, d.ID); err != nil {
 		return err
 	}
@@ -706,8 +774,9 @@ func (s *Service) pushDevice(d *store.Device) {
 	s.link.Send(d.NodeID, &agentv1.DashboardMessage{Msg: &agentv1.DashboardMessage_ApplyDevice{ApplyDevice: &agentv1.ApplyDevice{Device: spec}}})
 }
 
-// spec builds the agent DeviceSpec for a device.
-func (s *Service) spec(d *store.Device) (*agentv1.DeviceSpec, error) {
+// baseSpec builds the agent DeviceSpec for a device without artifact
+// transfers (see specForNode).
+func (s *Service) baseSpec(d *store.Device) (*agentv1.DeviceSpec, error) {
 	var ts templateSnapshot
 	if err := json.Unmarshal(d.TemplateSpec, &ts); err != nil {
 		return nil, fmt.Errorf("template snapshot: %w", err)
@@ -746,7 +815,6 @@ func (s *Service) spec(d *store.Device) (*agentv1.DeviceSpec, error) {
 	if d.Power == model.PowerStopped {
 		spec.Power = agentv1.PowerState_POWER_STATE_STOPPED
 	}
-	spec.Backups, spec.Restore = backupSpecs(d)
 	if d.GPU {
 		spec.Resources.Gpus = 1
 	}

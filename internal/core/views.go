@@ -84,6 +84,22 @@ type DeviceView struct {
 	PasswordReset PasswordResetView `json:"password_reset"`
 	// Backups of the device (stored on its node) and their schedule.
 	Backups BackupsView `json:"backups"`
+	// Resize: applied vs. requested resources and what the driver can change.
+	Resize ResizeView `json:"resize"`
+	// Move: the running move to another node (nil = none).
+	Move *DeviceMoveView `json:"move"`
+	// Restore of a device created from an off-node backup (pending/error)
+	// is in backups.restore.
+	// ImageCapture: the device can be saved as a template.
+	ImageCapture bool `json:"image_capture"`
+}
+
+// DeviceMoveView is the move state shown with a device.
+type DeviceMoveView struct {
+	ID      string `json:"id"`
+	State   string `json:"state"`
+	Target  Ref    `json:"target"`
+	Message string `json:"message,omitempty"`
 }
 
 // PasswordResetView is the password reset state of a device.
@@ -158,13 +174,23 @@ func (s *Service) viewWith(d *store.Device, nodes map[string]nodeInfo) *DeviceVi
 			v.Usage.CPUCores = math.Round(d.CPUUsedPercent*float64(n.cores)) / 100
 		}
 	}
-	v.Backups = backupsView(d, false)
+	v.Backups = backupsView(d, false, false)
+	v.Resize = resizeView(d, model.ResizeCapabilities{})
+	if d.RestoreArtifactID != "" && d.RestoreRevision != 0 {
+		v.Backups.Restore.BackupID = d.RestoreArtifactID
+	}
+	if m := s.activeMove(context.Background(), d.ID); m != nil {
+		v.Move = &DeviceMoveView{ID: m.ID, State: m.State, Target: Ref{ID: m.TargetNodeID, Name: nodes[m.TargetNodeID].name}, Message: m.Message}
+	}
 	if d.PasswordRevision != d.PasswordAppliedRevision {
 		v.PasswordReset.Pending, v.PasswordReset.Error = true, d.PasswordError
 	}
 	if n, ok := nodes[d.NodeID]; ok {
 		v.PasswordReset.Supported = !d.Deleting && hasCredentials(d) && driverResets(n.caps, d.Driver)
-		v.Backups = backupsView(d, driverBackups(n.caps, d.Driver))
+		di := driverInfo(n.caps, d.Driver)
+		v.Backups = backupsView(d, di.Backups, di.BackupArtifacts && s.blobs != nil)
+		v.Resize = resizeView(d, di.Resize)
+		v.ImageCapture = di.ImageCapture && s.blobs != nil && !d.Deleting
 		v.Node = &Ref{ID: d.NodeID, Name: n.name}
 		if !n.online && !d.Deleting {
 			v.State = "offline"
@@ -356,6 +382,12 @@ func parseUsage(raw json.RawMessage) model.NodeUsage {
 // nodeSnapshots builds scheduler inputs for all nodes.
 // The store nodes are returned too, index-aligned with the snapshots.
 func (s *Service) nodeSnapshots(ctx context.Context) ([]scheduler.Node, []*store.Node, error) {
+	return s.nodeSnapshotsExcept(ctx, "")
+}
+
+// nodeSnapshotsExcept builds the snapshots without one device (resize).
+// Running moves reserve the device's resources on their target node too.
+func (s *Service) nodeSnapshotsExcept(ctx context.Context, exceptDevice string) ([]scheduler.Node, []*store.Node, error) {
 	nodes, err := s.store.ListNodes(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -365,9 +397,20 @@ func (s *Service) nodeSnapshots(ctx context.Context) ([]scheduler.Node, []*store
 		return nil, nil, err
 	}
 	byNode := map[string][]scheduler.DeviceLoad{}
+	moving := map[string]string{} // device -> target node
+	if moves, err := s.store.ListActiveMoves(ctx); err == nil {
+		for _, m := range moves {
+			moving[m.DeviceID] = m.TargetNodeID
+		}
+	}
 	for _, d := range devs {
-		if d.NodeID == "" {
+		if d.NodeID == "" || d.ID == exceptDevice {
 			continue
+		}
+		if t, ok := moving[d.ID]; ok && !d.Deleting {
+			byNode[t] = append(byNode[t], scheduler.DeviceLoad{
+				Driver: d.Driver, Res: d.Res, LicensePool: d.LicensePool, GPU: d.GPU,
+			})
 		}
 		// Deleting devices still occupy resources until the node destroyed them.
 		byNode[d.NodeID] = append(byNode[d.NodeID], scheduler.DeviceLoad{
@@ -393,10 +436,12 @@ func snapshot(n *store.Node, devs []scheduler.DeviceLoad, online bool) scheduler
 		StorageUsedGB: u.StorageUsedGB,
 		Devices:       devs,
 		LocalImages:   c.LocalImages,
+		Draining:      n.Draining,
 	}
 	for _, d := range c.Drivers {
 		sn.Drivers[d.Name] = scheduler.DriverCaps{Families: d.Families, Services: d.Services, FixedSlots: d.FixedSlots, Healthy: d.Healthy, Message: d.Message,
-			NetworkPolicies: d.NetworkPolicies, GPUMode: d.GPUMode, GPUSlots: d.GPUSlots, GPUFamilies: d.GPUFamilies}
+			NetworkPolicies: d.NetworkPolicies, GPUMode: d.GPUMode, GPUSlots: d.GPUSlots, GPUFamilies: d.GPUFamilies,
+			Backends: d.Backends, BackupArtifacts: d.BackupArtifacts, ImageCapture: d.ImageCapture}
 	}
 	for _, p := range c.LicensePools {
 		sn.LicensePools[p.Name] += p.Total

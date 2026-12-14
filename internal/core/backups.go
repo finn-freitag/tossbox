@@ -32,6 +32,10 @@ const (
 type BackupsView struct {
 	// Supported: the device's driver on its node can create and restore backups.
 	Supported bool `json:"supported"`
+	// ExportSupported: backups can also be stored off the node.
+	ExportSupported bool `json:"export_supported"`
+	// ExportPolicy: the admin setting (optional, default, forced).
+	ExportPolicy string `json:"export_policy"`
 	// Items: oldest first.
 	Items    []store.Backup     `json:"items"`
 	Schedule BackupScheduleView `json:"schedule"`
@@ -43,6 +47,8 @@ type BackupScheduleView struct {
 	IntervalHours int        `json:"interval_hours"` // 0 = no scheduled backups
 	Keep          int        `json:"keep"`
 	NextAt        *time.Time `json:"next_at"`
+	// Export: scheduled backups are stored off the node too.
+	Export bool `json:"export"`
 }
 
 // RestoreView is the state of the last restore request.
@@ -54,14 +60,18 @@ type RestoreView struct {
 	Error string `json:"error,omitempty"`
 }
 
-func backupsView(d *store.Device, supported bool) BackupsView {
+func backupsView(d *store.Device, supported, exportSupported bool) BackupsView {
 	v := BackupsView{
-		Supported: supported && !d.Deleting,
-		Items:     d.Backups,
-		Schedule:  BackupScheduleView{IntervalHours: d.BackupIntervalHours, Keep: d.BackupKeep, NextAt: d.BackupNextAt},
+		Supported:       supported && !d.Deleting,
+		ExportSupported: exportSupported && supported && !d.Deleting,
+		Items:           []store.Backup{},
+		Schedule:        BackupScheduleView{IntervalHours: d.BackupIntervalHours, Keep: d.BackupKeep, NextAt: d.BackupNextAt, Export: d.BackupExport},
 	}
-	if v.Items == nil {
-		v.Items = []store.Backup{}
+	for _, b := range d.Backups {
+		// Internal backups (moves) and copies on a previous node are hidden.
+		if !b.Internal && (b.NodeID == "" || b.NodeID == d.NodeID) {
+			v.Items = append(v.Items, b)
+		}
 	}
 	if d.RestoreRevision != 0 {
 		v.Restore.BackupID = d.RestoreBackupID
@@ -75,12 +85,17 @@ func backupsView(d *store.Device, supported bool) BackupsView {
 }
 
 func driverBackups(c model.NodeCapabilities, drv string) bool {
+	return driverInfo(c, drv).Backups
+}
+
+// driverInfo returns the capabilities of a driver on a node (zero if absent).
+func driverInfo(c model.NodeCapabilities, drv string) model.DriverInfo {
 	for _, di := range c.Drivers {
 		if di.Name == drv {
-			return di.Backups
+			return di
 		}
 	}
-	return false
+	return model.DriverInfo{}
 }
 
 func (s *Service) backupsSupported(ctx context.Context, d *store.Device) bool {
@@ -128,9 +143,14 @@ func notFoundAsDeleting(err error) error {
 // CreateBackup requests a new backup of the device; its node creates it
 // (pausing a running device briefly). Returns the device with the backup in
 // state "pending".
-func (s *Service) CreateBackup(ctx context.Context, p Principal, id, name string) (*DeviceView, error) {
+//
+// export: also store the backup off the node (nil = the admin's default).
+func (s *Service) CreateBackup(ctx context.Context, p Principal, id, name string, export *bool) (*DeviceView, error) {
 	d, err := s.backupTarget(ctx, p, id)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.checkNotMoving(ctx, d); err != nil {
 		return nil, err
 	}
 	name = strings.TrimSpace(name)
@@ -147,20 +167,37 @@ func (s *Service) CreateBackup(ctx context.Context, p Principal, id, name string
 		return nil, model.Errf(model.CodeQuotaExceeded, "a device can have at most %d manual backups; delete one first", MaxManualBackups)
 	}
 	b := store.Backup{ID: uuid.NewString(), Name: name}
-	if err := s.store.InsertBackup(ctx, d.ID, b); err != nil {
+	exp, err := s.exportFor(ctx, d, export)
+	if err != nil {
+		return nil, err
+	}
+	var art *store.Artifact
+	if exp {
+		owner, err := s.store.GetUser(ctx, d.OwnerID)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.checkArtifactQuota(ctx, owner); err != nil {
+			return nil, err
+		}
+		art = s.backupArtifact(d, b.ID, b.Name, store.ArtifactPurposeBackup)
+	}
+	if err := s.store.InsertBackup(ctx, d.ID, b, art); err != nil {
 		return nil, notFoundAsDeleting(err)
 	}
-	s.store.Audit(ctx, p.User.ID, "device.backup_create", d.ID, map[string]any{"hostname": d.Hostname, "backup": b.ID, "name": name})
+	s.store.Audit(ctx, p.User.ID, "device.backup_create", d.ID, map[string]any{"hostname": d.Hostname, "backup": b.ID, "name": name, "export": exp})
 	return s.afterBackupChange(ctx, d.ID)
 }
 
-// DeleteBackup deletes a backup (also on the node).
-func (s *Service) DeleteBackup(ctx context.Context, p Principal, id, backupID string) (*DeviceView, error) {
+// DeleteBackup deletes a backup (also on the node). Its off-node copy is
+// deleted too unless keepExport is set (then it stays under "My backups").
+func (s *Service) DeleteBackup(ctx context.Context, p Principal, id, backupID string, keepExport bool) (*DeviceView, error) {
 	d, err := s.GetDevice(ctx, p, id)
 	if err != nil {
 		return nil, err
 	}
-	if d.Backup(backupID) == nil {
+	b := d.Backup(backupID)
+	if b == nil || b.Internal {
 		return nil, model.Errf(model.CodeNotFound, "backup not found")
 	}
 	if d.RestoreRevision != d.RestoreAppliedRevision && d.RestoreBackupID == backupID {
@@ -172,7 +209,12 @@ func (s *Service) DeleteBackup(ctx context.Context, p Principal, id, backupID st
 		}
 		return nil, err
 	}
-	s.store.Audit(ctx, p.User.ID, "device.backup_delete", d.ID, map[string]any{"hostname": d.Hostname, "backup": backupID})
+	if b.Export != nil && (!keepExport || b.Export.State != store.ArtifactReady) {
+		if a, err := s.store.GetArtifact(ctx, b.Export.ArtifactID); err == nil {
+			s.deleteArtifact(ctx, a)
+		}
+	}
+	s.store.Audit(ctx, p.User.ID, "device.backup_delete", d.ID, map[string]any{"hostname": d.Hostname, "backup": backupID, "keep_export": keepExport})
 	return s.afterBackupChange(ctx, d.ID)
 }
 
@@ -184,8 +226,11 @@ func (s *Service) RestoreBackup(ctx context.Context, p Principal, id, backupID s
 	if err != nil {
 		return nil, err
 	}
+	if err := s.checkNotMoving(ctx, d); err != nil {
+		return nil, err
+	}
 	b := d.Backup(backupID)
-	if b == nil {
+	if b == nil || b.Internal || (b.NodeID != "" && b.NodeID != d.NodeID) {
 		return nil, model.Errf(model.CodeNotFound, "backup not found")
 	}
 	if b.State != store.BackupReady {
@@ -194,7 +239,7 @@ func (s *Service) RestoreBackup(ctx context.Context, p Principal, id, backupID s
 	if d.RestoreRevision != d.RestoreAppliedRevision {
 		return nil, model.Errf(model.CodeConflict, "the device is already being restored")
 	}
-	if err := s.store.RequestRestore(ctx, d.ID, backupID); err != nil {
+	if err := s.store.RequestRestore(ctx, d.ID, backupID, ""); err != nil {
 		return nil, notFoundAsDeleting(err)
 	}
 	s.store.Audit(ctx, p.User.ID, "device.backup_restore", d.ID, map[string]any{"hostname": d.Hostname, "backup": backupID})
@@ -205,6 +250,8 @@ func (s *Service) RestoreBackup(ctx context.Context, p Principal, id, backupID s
 type BackupScheduleRequest struct {
 	IntervalHours int `json:"interval_hours"` // 0 = off
 	Keep          int `json:"keep"`           // 0 = default
+	// Export: store scheduled backups off the node too (nil = the admin's default).
+	Export *bool `json:"export"`
 }
 
 // SetBackupSchedule turns scheduled backups on (first one after one
@@ -241,8 +288,17 @@ func (s *Service) SetBackupSchedule(ctx context.Context, p Principal, id string,
 	} else {
 		req.Keep = 0
 	}
+	exp := false
+	if req.IntervalHours > 0 {
+		if exp, err = s.exportFor(ctx, d, req.Export); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.store.SetBackupSchedule(ctx, d.ID, req.IntervalHours, req.Keep, next); err != nil {
 		return nil, notFoundAsDeleting(err)
+	}
+	if err := s.store.SetBackupExportFlag(ctx, d.ID, exp); err != nil {
+		return nil, err
 	}
 	s.store.Audit(ctx, p.User.ID, "device.backup_schedule", d.ID, map[string]any{"hostname": d.Hostname, "interval_hours": req.IntervalHours, "keep": req.Keep})
 	d, err = s.store.GetDevice(ctx, d.ID)
@@ -287,8 +343,21 @@ func (s *Service) scheduledBackup(ctx context.Context, d *store.Device) error {
 			return nil
 		}
 	}
+	if s.activeMove(ctx, d.ID) != nil {
+		return nil // the device is being moved
+	}
 	b := store.Backup{ID: uuid.NewString(), Name: "Scheduled", Scheduled: true}
-	if err := s.store.InsertBackup(ctx, d.ID, b); err != nil {
+	var art *store.Artifact
+	if st, err := s.store.GetSettings(ctx); err == nil && s.exportSupported(ctx, d) &&
+		(d.BackupExport || st.BackupExport == model.BackupExportForced) {
+		owner, err := s.store.GetUser(ctx, d.OwnerID)
+		if err == nil && s.checkArtifactQuota(ctx, owner) == nil {
+			art = s.backupArtifact(d, b.ID, b.Name, store.ArtifactPurposeBackup)
+		} else {
+			s.log.Warn("scheduled backup not exported: off-node storage quota used up", "device", d.ID)
+		}
+	}
+	if err := s.store.InsertBackup(ctx, d.ID, b, art); err != nil {
 		return err
 	}
 	s.log.Info("scheduled backup requested", "device", d.ID, "hostname", d.Hostname, "backup", b.ID)
@@ -297,7 +366,7 @@ func (s *Service) scheduledBackup(ctx context.Context, d *store.Device) error {
 	keep := max(d.BackupKeep, 1)
 	sched := []store.Backup{b}
 	for _, x := range slices.Backward(d.Backups) {
-		if x.Scheduled {
+		if x.Scheduled && !x.Internal && (x.NodeID == "" || x.NodeID == d.NodeID) {
 			sched = append(sched, x)
 		}
 	}
@@ -309,6 +378,12 @@ func (s *Service) scheduledBackup(ctx context.Context, d *store.Device) error {
 			}
 			if err := s.store.DeleteBackup(ctx, d.ID, x.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
 				return err
+			}
+			// Rotating backups rotate off the node as well.
+			if x.Export != nil {
+				if a, err := s.store.GetArtifact(ctx, x.Export.ArtifactID); err == nil {
+					s.deleteArtifact(ctx, a)
+				}
 			}
 			continue
 		}
@@ -342,17 +417,4 @@ func backupStatuses(in []*agentv1.BackupStatus) []store.BackupStatus {
 		out = append(out, st)
 	}
 	return out
-}
-
-// backupSpecs lists the device's backups for the agent.
-func backupSpecs(d *store.Device) ([]*agentv1.BackupSpec, *agentv1.RestoreSpec) {
-	var out []*agentv1.BackupSpec
-	for _, b := range d.Backups {
-		out = append(out, &agentv1.BackupSpec{BackupId: b.ID})
-	}
-	var r *agentv1.RestoreSpec
-	if d.RestoreRevision != 0 {
-		r = &agentv1.RestoreSpec{Revision: d.RestoreRevision, BackupId: d.RestoreBackupID}
-	}
-	return out, r
 }

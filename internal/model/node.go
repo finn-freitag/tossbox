@@ -40,6 +40,21 @@ type DriverInfo struct {
 	PasswordReset bool `json:"password_reset"`
 	// Backups: the driver can back up devices and restore backups.
 	Backups bool `json:"backups"`
+	// BackupArtifacts: backups can be exported off the node and devices
+	// restored from them on any node with the same driver and arch.
+	BackupArtifacts bool `json:"backup_artifacts"`
+	// ImageCapture: "save as template" and templates from captured images.
+	ImageCapture bool `json:"image_capture"`
+	// Resize: which resource changes existing devices accept.
+	Resize ResizeCapabilities `json:"resize"`
+}
+
+// ResizeCapabilities of a driver (agentv1.ResizeCapabilities).
+type ResizeCapabilities struct {
+	CPURAM     bool `json:"cpu_ram"`      // vcpus, ram, cpu cap while stopped
+	CPURAMLive bool `json:"cpu_ram_live"` // ... also while running
+	Disk       bool `json:"disk"`         // grow storage while stopped
+	DiskLive   bool `json:"disk_live"`    // ... also while running
 }
 
 // PhysicalDevice is a phone attached to a usb-phone node.

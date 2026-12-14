@@ -120,14 +120,15 @@ func (s *Server) resetDevicePassword(w http.ResponseWriter, r *http.Request) err
 
 func (s *Server) createBackup(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
-		Name string `json:"name"`
+		Name   string `json:"name"`
+		Export *bool  `json:"export"`
 	}
 	if r.ContentLength != 0 {
 		if err := decode(r, &req); err != nil {
 			return err
 		}
 	}
-	d, err := s.core.CreateBackup(r.Context(), principal(r), r.PathValue("id"), req.Name)
+	d, err := s.core.CreateBackup(r.Context(), principal(r), r.PathValue("id"), req.Name, req.Export)
 	if err != nil {
 		return err
 	}
@@ -135,7 +136,7 @@ func (s *Server) createBackup(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) deleteBackup(w http.ResponseWriter, r *http.Request) error {
-	d, err := s.core.DeleteBackup(r.Context(), principal(r), r.PathValue("id"), r.PathValue("backup"))
+	d, err := s.core.DeleteBackup(r.Context(), principal(r), r.PathValue("id"), r.PathValue("backup"), r.URL.Query().Get("keep_export") == "true")
 	if err != nil {
 		return err
 	}

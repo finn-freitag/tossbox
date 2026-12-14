@@ -306,7 +306,7 @@ func (s *Service) DeleteUser(ctx context.Context, p Principal, id string) error 
 	}
 	if err := s.store.DeleteUser(ctx, id); err != nil {
 		if errors.Is(err, store.ErrConflict) {
-			return model.Errf(model.CodeConflict, "user still owns devices")
+			return model.Errf(model.CodeConflict, "user still owns devices, off-node backups or templates")
 		}
 		return err
 	}

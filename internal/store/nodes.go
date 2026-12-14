@@ -20,13 +20,15 @@ type Node struct {
 	Capabilities   json.RawMessage
 	Usage          json.RawMessage
 	CreatedAt      time.Time
+	// Draining: no new devices are scheduled on the node.
+	Draining bool
 }
 
-const nodeCols = `id, name, address, enrolled, cert_serial, token_expires_at, agent_version, last_seen, capabilities, usage, created_at`
+const nodeCols = `id, name, address, enrolled, cert_serial, token_expires_at, agent_version, last_seen, capabilities, usage, created_at, draining`
 
 func scanNode(row interface{ Scan(...any) error }) (*Node, error) {
 	n := &Node{}
-	if err := row.Scan(&n.ID, &n.Name, &n.Address, &n.Enrolled, &n.CertSerial, &n.TokenExpiresAt, &n.AgentVersion, &n.LastSeen, &n.Capabilities, &n.Usage, &n.CreatedAt); err != nil {
+	if err := row.Scan(&n.ID, &n.Name, &n.Address, &n.Enrolled, &n.CertSerial, &n.TokenExpiresAt, &n.AgentVersion, &n.LastSeen, &n.Capabilities, &n.Usage, &n.CreatedAt, &n.Draining); err != nil {
 		return nil, mapErr(err)
 	}
 	return n, nil

@@ -29,6 +29,8 @@ type Quota struct {
 	AllowedLicensePools []string `json:"allowed_license_pools"`
 	AllowedExposures    []string `json:"allowed_exposures"`
 	MaxTTLHours         int      `json:"max_ttl_hours"`
+	// MaxArtifactStorageGB limits off-node backups and personal templates.
+	MaxArtifactStorageGB int64 `json:"max_artifact_storage_gb"`
 }
 
 // Normalize replaces nil slices with empty ones (stable JSON).
@@ -80,7 +82,21 @@ type Settings struct {
 	// PublicADBAllowed: adb has no authentication and gives a root shell on
 	// redroid (a privileged container), so it is off by default.
 	PublicADBAllowed bool `json:"public_adb_allowed"`
+	// BackupExport: whether backups are also stored off the node (in the
+	// dashboard's artifact storage): "optional" (users choose, off by
+	// default), "default" (on unless the user turns it off) or "forced".
+	BackupExport string `json:"backup_export"`
+	// OrphanBackupRetentionDays: off-node backups of deleted devices are
+	// deleted this many days after the device (0 = kept until deleted).
+	OrphanBackupRetentionDays int `json:"orphan_backup_retention_days"`
 }
+
+// Backup export policies.
+const (
+	BackupExportOptional = "optional"
+	BackupExportDefault  = "default"
+	BackupExportForced   = "forced"
+)
 
 // DefaultSettings are used until an admin changes them.
 func DefaultSettings() Settings {
@@ -97,6 +113,7 @@ func DefaultSettings() Settings {
 		APIRequiresTTL:          true,
 		PublicVNCAllowed:        true,
 		PublicADBAllowed:        false,
+		BackupExport:            BackupExportOptional,
 	}
 }
 
@@ -113,6 +130,14 @@ func (s Settings) Validate() error {
 	}
 	if s.DefaultTTLHours < 0 {
 		return Errf(CodeValidation, "default_ttl_hours must be >= 0")
+	}
+	switch s.BackupExport {
+	case BackupExportOptional, BackupExportDefault, BackupExportForced:
+	default:
+		return Errf(CodeValidation, "backup_export must be optional, default or forced")
+	}
+	if s.OrphanBackupRetentionDays < 0 || s.OrphanBackupRetentionDays > 3650 {
+		return Errf(CodeValidation, "orphan_backup_retention_days must be between 0 and 3650")
 	}
 	for _, svc := range s.DefaultServices {
 		if !IsService(svc) {

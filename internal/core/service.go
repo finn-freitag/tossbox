@@ -13,6 +13,7 @@ import (
 	"time"
 
 	agentv1 "github.com/finn-freitag/tb-proto/gen/agent/v1"
+	"github.com/finn-freitag/tossbox/internal/artifactstore"
 	"github.com/finn-freitag/tossbox/internal/catalog"
 	"github.com/finn-freitag/tossbox/internal/config"
 	"github.com/finn-freitag/tossbox/internal/events"
@@ -58,6 +59,16 @@ type Service struct {
 	createMu sync.Mutex
 	// gwMu serializes gateway route rebuilds.
 	gwMu sync.Mutex
+
+	// blobs stores artifact payloads (nil = artifacts unavailable).
+	blobs artifactstore.Storage
+	// uploads are the artifact uploads in progress (latest wins).
+	uploadsMu sync.Mutex
+	uploads   map[string]*Upload
+	// reissued: when a rejected token was last replaced (rate limit).
+	reissued map[string]time.Time
+	// moveMu serializes the device move state machine.
+	moveMu sync.Mutex
 }
 
 // Deps are the service dependencies.
@@ -69,6 +80,8 @@ type Deps struct {
 	Events  *events.Broker
 	CA      *pki.CA
 	Log     *slog.Logger
+	// Artifacts stores off-node backups and images (optional).
+	Artifacts artifactstore.Storage
 }
 
 // New creates the service. SetLink and SetGateway must be called before use.
@@ -78,6 +91,7 @@ func New(d Deps) *Service {
 		log:   d.Log,
 		ports: ports.Allocator{Start: d.Config.PortRangeStart, End: d.Config.PortRangeEnd},
 		link:  offlineLink{},
+		blobs: d.Artifacts, uploads: map[string]*Upload{}, reissued: map[string]time.Time{},
 	}
 }
 
@@ -122,6 +136,7 @@ func (s *Service) Run(ctx context.Context) {
 		case <-ttl.C:
 			s.expireDevices(ctx)
 			s.RunBackupSchedules(ctx)
+			s.RunArtifactMaintenance(ctx)
 		case <-gc.C:
 			if err := s.store.PurgeExpiredSessions(ctx); err != nil {
 				s.log.Warn("purge sessions", "err", err)

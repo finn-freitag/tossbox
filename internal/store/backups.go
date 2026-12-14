@@ -26,6 +26,23 @@ type Backup struct {
 	SizeMB     int64      `json:"size_mb"`
 	CreatedAt  time.Time  `json:"created_at"`
 	CapturedAt *time.Time `json:"captured_at"`
+	// NodeID: the node storing the local copy.
+	NodeID string `json:"node_id"`
+	// Internal: made by the dashboard (moves), hidden from users.
+	Internal bool `json:"internal"`
+	// Export: the off-node copy (nil = not exported).
+	Export *BackupExport `json:"export"`
+}
+
+// BackupExport is the off-node copy of a backup (an artifact).
+type BackupExport struct {
+	ArtifactID string `json:"artifact_id"`
+	State      string `json:"state"` // pending | ready | failed
+	Message    string `json:"message"`
+	Error      string `json:"error"`
+	DoneBytes  int64  `json:"done_bytes"`
+	TotalBytes int64  `json:"total_bytes"`
+	SizeBytes  int64  `json:"size_bytes"`
 }
 
 // Backup returns the device's backup with that id or nil.
@@ -38,9 +55,11 @@ func (d *Device) Backup(id string) *Backup {
 	return nil
 }
 
-// InsertBackup adds a requested backup and bumps the device revision.
-// ErrNotFound if the device doesn't exist or is being deleted.
-func (s *Store) InsertBackup(ctx context.Context, deviceID string, b Backup) error {
+// InsertBackup adds a requested backup (on the device's current node) and
+// bumps the device revision. With export set, the artifact row for its
+// off-node copy is created in the same transaction. ErrNotFound if the
+// device doesn't exist or is being deleted.
+func (s *Store) InsertBackup(ctx context.Context, deviceID string, b Backup, export *Artifact) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE devices SET revision=revision+1, updated_at=now() WHERE id=$1 AND NOT deleting`, deviceID)
 		if err != nil {
@@ -49,10 +68,49 @@ func (s *Store) InsertBackup(ctx context.Context, deviceID string, b Backup) err
 		if tag.RowsAffected() == 0 {
 			return ErrNotFound
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO device_backups (id, device_id, name, scheduled, state) VALUES ($1, $2, $3, $4, $5)`,
-			b.ID, deviceID, b.Name, b.Scheduled, BackupPending)
+		var art any
+		if export != nil {
+			if err := insertArtifact(ctx, tx, export); err != nil {
+				return err
+			}
+			art = export.ID
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO device_backups (id, device_id, name, scheduled, state, artifact_id, node_id, internal)
+			VALUES ($1, $2, $3, $4, $5, $6, (SELECT node_id FROM devices WHERE id=$2), $7)`,
+			b.ID, deviceID, b.Name, b.Scheduled, BackupPending, art, b.Internal)
 		return err
 	})
+}
+
+// SetBackupExport links a (new) export artifact to an existing backup and
+// bumps the device revision.
+func (s *Store) SetBackupExport(ctx context.Context, deviceID, backupID string, export *Artifact) error {
+	return s.tx(ctx, func(tx pgx.Tx) error {
+		if err := insertArtifact(ctx, tx, export); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE device_backups SET artifact_id=$3 WHERE id=$1 AND device_id=$2`, backupID, deviceID, export.ID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		_, err = tx.Exec(ctx, `UPDATE devices SET revision=revision+1, updated_at=now() WHERE id=$1`, deviceID)
+		return err
+	})
+}
+
+// BumpRevision increases the device's spec revision.
+func (s *Store) BumpRevision(ctx context.Context, deviceID string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE devices SET revision=revision+1, updated_at=now() WHERE id=$1`, deviceID)
+	return mapErr(err)
+}
+
+// SetBackupExportFlag sets whether scheduled backups are exported.
+func (s *Store) SetBackupExportFlag(ctx context.Context, deviceID string, export bool) error {
+	_, err := s.pool.Exec(ctx, `UPDATE devices SET backup_export=$2 WHERE id=$1`, deviceID, export)
+	return mapErr(err)
 }
 
 // DeleteBackup removes a backup (the node deletes its data once it gets the
@@ -73,9 +131,10 @@ func (s *Store) DeleteBackup(ctx context.Context, deviceID, backupID string) err
 
 // RequestRestore asks the node to reset the device to a backup: bumps the
 // restore revision and the spec revision.
-func (s *Store) RequestRestore(ctx context.Context, deviceID, backupID string) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE devices SET restore_revision=restore_revision+1, restore_backup_id=$2, restore_error='',
-		revision=revision+1, updated_at=now() WHERE id=$1 AND NOT deleting`, deviceID, backupID)
+// Either backupID (local backup) or artifactID is set.
+func (s *Store) RequestRestore(ctx context.Context, deviceID, backupID, artifactID string) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE devices SET restore_revision=restore_revision+1, restore_backup_id=$2, restore_artifact_id=$3,
+		restore_error='', revision=revision+1, updated_at=now() WHERE id=$1 AND NOT deleting`, deviceID, backupID, nullID(artifactID))
 	if err != nil {
 		return mapErr(err)
 	}

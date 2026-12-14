@@ -63,7 +63,7 @@ func (s *Service) Templates(ctx context.Context, p Principal) ([]*TemplateView, 
 	if err != nil {
 		return nil, err
 	}
-	return s.templateViews(p, st, snaps), nil
+	return s.appendUserTemplates(ctx, p, st, snaps, s.templateViews(p, st, snaps)), nil
 }
 
 func (s *Service) templateViews(p Principal, st model.Settings, nodes []scheduler.Node) []*TemplateView {
@@ -186,7 +186,7 @@ func (s *Service) CreateOptionsFor(ctx context.Context, p Principal) (*CreateOpt
 	poolAllowed := func(name string) bool { return p.IsAdmin() || slices.Contains(q.AllowedLicensePools, name) }
 
 	out := &CreateOptions{
-		Templates: s.templateViews(p, st, snaps),
+		Templates: s.appendUserTemplates(ctx, p, st, snaps, s.templateViews(p, st, snaps)),
 		Nodes:     []CreateNodeOption{}, LicensePools: []LicensePoolOption{},
 		Quota: q, Usage: usage, DriverServices: map[string][]string{}, DriverFeatures: map[string]DriverFeature{},
 		DefaultTTLHours: st.DefaultTTLHours, MaxTTLHours: q.MaxTTLHours,

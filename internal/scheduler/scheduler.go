@@ -24,6 +24,12 @@ type DriverCaps struct {
 	GPUMode         string   // "" = no GPU
 	GPUSlots        int      // -1 = shared, otherwise devices with a GPU at once
 	GPUFamilies     []string // families that can use the GPU; empty = all
+	Backends        []string
+	// BackupArtifacts: devices can be restored from backup artifacts
+	// (restore into new devices, moves).
+	BackupArtifacts bool
+	// ImageCapture: templates from captured images (artifact: images).
+	ImageCapture bool
 }
 
 // DeviceLoad is a device already placed on a node.
@@ -57,6 +63,8 @@ type Node struct {
 	StorageUsedGB int64          // actual usage reported by the agent
 	Devices       []DeviceLoad
 	LocalImages   []string // images for local:<name> template images
+	// Draining: no new devices are placed on the node.
+	Draining bool
 }
 
 // CPUPercent returns the share of node CPU a device accounts for: its cap if
@@ -195,6 +203,14 @@ type Request struct {
 	// Images maps a driver to the template's image URL for it; local:<name>
 	// images must exist on the node.
 	Images map[string]string
+	// Backend: the driver must offer this backend (e.g. android redroid).
+	Backend string
+	// NeedBackupArtifacts / NeedImageCapture: required driver features
+	// (device restored from an artifact / created from an artifact image).
+	NeedBackupArtifacts bool
+	NeedImageCapture    bool
+	// ExcludeNodes are never picked (e.g. the source node of a move).
+	ExcludeNodes []string
 }
 
 // Placement is the scheduler's decision.
@@ -216,6 +232,13 @@ func Pick(nodes []Node, req Request, s model.Settings) (Placement, error) {
 	for i := range nodes {
 		n := &nodes[i]
 		if req.NodeID != "" && n.ID != req.NodeID {
+			continue
+		}
+		if slices.Contains(req.ExcludeNodes, n.ID) {
+			continue
+		}
+		if n.Draining {
+			reasons = append(reasons, n.Name+": draining")
 			continue
 		}
 		if !n.Online {
@@ -258,6 +281,19 @@ func Pick(nodes []Node, req Request, s model.Settings) (Placement, error) {
 	return cands[0].p, nil
 }
 
+// Fit reports why a device described by req can't run on node n with
+// driver drv ("" = it fits). It ignores the node's online/draining state.
+func Fit(n Node, drv string, req Request, s model.Settings) string {
+	caps, ok := n.Drivers[drv]
+	if !ok {
+		return "driver " + drv + " not available"
+	}
+	if len(req.Arch) > 0 && n.Arch != "" && !model.Allows(req.Arch, n.Arch) {
+		return fmt.Sprintf("architecture %s not supported", n.Arch)
+	}
+	return fits(&n, drv, caps, req, s)
+}
+
 func fits(n *Node, drv string, caps DriverCaps, req Request, s model.Settings) string {
 	if !caps.Healthy {
 		if caps.Message != "" {
@@ -267,6 +303,15 @@ func fits(n *Node, drv string, caps DriverCaps, req Request, s model.Settings) s
 	}
 	if req.Family != "" && len(caps.Families) > 0 && !model.Allows(caps.Families, req.Family) {
 		return fmt.Sprintf("family %s not supported (supported: %s)", req.Family, strings.Join(caps.Families, ", "))
+	}
+	if req.NeedBackupArtifacts && !caps.BackupArtifacts {
+		return "driver can't restore devices from off-node backups (needs a newer tb-agent)"
+	}
+	if req.NeedImageCapture && !caps.ImageCapture {
+		return "driver can't use captured template images (needs a newer tb-agent)"
+	}
+	if req.Backend != "" && len(caps.Backends) > 0 && !slices.Contains(caps.Backends, req.Backend) {
+		return fmt.Sprintf("backend %s not available (available: %s)", req.Backend, strings.Join(caps.Backends, ", "))
 	}
 	for _, svc := range req.Services {
 		if !model.Allows(caps.Services, svc) || len(caps.Services) == 0 {

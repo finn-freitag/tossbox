@@ -112,7 +112,8 @@ func mapErr(err error) error {
 		return ErrNotFound
 	}
 	var pg *pgconn.PgError
-	if errors.As(err, &pg) && pg.Code == "23505" {
+	if errors.As(err, &pg) && (pg.Code == "23505" || pg.Code == "23503") {
+		// unique or foreign key violation (e.g. a user who still owns artifacts)
 		return fmt.Errorf("%w: %s", ErrConflict, pg.ConstraintName)
 	}
 	return err

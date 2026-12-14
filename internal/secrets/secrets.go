@@ -5,6 +5,7 @@ package secrets
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -18,7 +19,10 @@ import (
 )
 
 // Box encrypts and decrypts small secrets (passwords, license keys).
-type Box struct{ aead cipher.AEAD }
+type Box struct {
+	aead   cipher.AEAD
+	macKey []byte
+}
 
 // ParseKey accepts a 32-byte key as base64 (std or url) or 64 hex characters.
 func ParseKey(s string) ([]byte, error) {
@@ -72,7 +76,10 @@ func NewBox(key []byte) (*Box, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Box{aead: aead}, nil
+	// Separate key for MACs, derived from the same secret.
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte("tossbox mac key v1"))
+	return &Box{aead: aead, macKey: m.Sum(nil)}, nil
 }
 
 // Encrypt returns base64(nonce || ciphertext). Empty input yields "".
@@ -177,4 +184,18 @@ func Token(prefix string) (string, error) {
 func Hash(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
+}
+
+// MAC returns HMAC-SHA256 over the parts (NUL separated) with a key derived
+// from the secret key. Used for tokens the dashboard can recompute but
+// doesn't store.
+func (b *Box) MAC(parts ...string) []byte {
+	m := hmac.New(sha256.New, b.macKey)
+	for i, p := range parts {
+		if i > 0 {
+			m.Write([]byte{0})
+		}
+		m.Write([]byte(p))
+	}
+	return m.Sum(nil)
 }

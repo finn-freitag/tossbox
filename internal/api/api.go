@@ -98,6 +98,7 @@ func (s *Server) Handler() http.Handler {
 	auth("DELETE /api/devices/{id}/backups/{backup}", s.deleteBackup)
 	auth("POST /api/devices/{id}/backups/{backup}/restore", s.restoreBackup)
 	auth("PUT /api/devices/{id}/backup-schedule", s.setBackupSchedule)
+	s.artifactRoutes(auth, admin)
 
 	admin("GET /api/nodes", s.listNodes)
 	admin("POST /api/nodes", s.createNode)
