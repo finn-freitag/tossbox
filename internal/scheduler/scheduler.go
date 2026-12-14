@@ -195,6 +195,37 @@ type Request struct {
 	// Images maps a driver to the template's image URL for it; local:<name>
 	// images must exist on the node.
 	Images map[string]string
+	// ArchImages are the template's arch variants: node architecture ->
+	// driver -> image URL. On nodes of such an architecture they replace
+	// Images, and only their drivers are candidates.
+	ArchImages map[string]map[string]string
+}
+
+// imagesFor returns the images for a node architecture and whether the
+// template runs there at all (see catalog.Template.ForArch). variant is
+// true if an arch variant applies, which then limits the drivers.
+func (r *Request) imagesFor(arch string) (images map[string]string, variant, ok bool) {
+	if arch != "" {
+		if imgs, found := r.ArchImages[arch]; found {
+			return imgs, true, true
+		}
+	}
+	if arch == "" || len(r.Arch) == 0 || model.Allows(r.Arch, arch) {
+		return r.Images, false, true
+	}
+	return nil, false, false
+}
+
+// archList is the template's architectures for messages.
+func (r *Request) archList() string {
+	l := slices.Clone(r.Arch)
+	for a := range r.ArchImages {
+		if !slices.Contains(l, a) {
+			l = append(l, a)
+		}
+	}
+	sort.Strings(l)
+	return strings.Join(l, ", ")
 }
 
 // Placement is the scheduler's decision.
@@ -222,16 +253,23 @@ func Pick(nodes []Node, req Request, s model.Settings) (Placement, error) {
 			reasons = append(reasons, n.Name+": offline")
 			continue
 		}
-		if len(req.Arch) > 0 && n.Arch != "" && !model.Allows(req.Arch, n.Arch) {
-			reasons = append(reasons, fmt.Sprintf("%s: architecture %s not supported by template", n.Name, n.Arch))
+		images, variant, archOK := req.imagesFor(n.Arch)
+		if !archOK {
+			reasons = append(reasons, fmt.Sprintf("%s: architecture %s not supported by template (supported: %s)", n.Name, n.Arch, req.archList()))
 			continue
 		}
+		nreq := req
+		nreq.Images = images
 		for _, drv := range req.Drivers {
 			caps, ok := n.Drivers[drv]
 			if !ok {
 				continue
 			}
-			if why := fits(n, drv, caps, req, s); why != "" {
+			if _, has := images[drv]; variant && !has {
+				reasons = append(reasons, fmt.Sprintf("%s/%s: template has no %s image for this driver", n.Name, drv, n.Arch))
+				continue
+			}
+			if why := fits(n, drv, caps, nreq, s); why != "" {
 				reasons = append(reasons, n.Name+"/"+drv+": "+why)
 				continue
 			}

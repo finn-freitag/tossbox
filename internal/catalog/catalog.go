@@ -33,6 +33,25 @@ type Image struct {
 	SHA256 string `json:"sha256,omitempty" yaml:"sha256"`
 }
 
+// ArchVariant holds the images of one additional architecture. Images
+// replace the template's images there, Params are merged over its params.
+type ArchVariant struct {
+	Images map[string]Image  `json:"images" yaml:"images"`
+	Params map[string]string `json:"params,omitempty" yaml:"params"`
+}
+
+// NormalizeArch maps common spellings to Tossbox notation ("x86_64",
+// "arm64"); other values are returned lower-cased.
+func NormalizeArch(a string) string {
+	switch a = strings.ToLower(strings.TrimSpace(a)); a {
+	case "amd64", "x86-64", "x64":
+		return "x86_64"
+	case "aarch64", "arm64v8":
+		return "arm64"
+	}
+	return a
+}
+
 // Template is one device template.
 type Template struct {
 	ID                string            `json:"id" yaml:"id"`
@@ -52,6 +71,9 @@ type Template struct {
 	Arch              []string          `json:"arch,omitempty" yaml:"arch"`
 	Images            map[string]Image  `json:"images" yaml:"images"`
 	Params            map[string]string `json:"params,omitempty" yaml:"params"`
+	// ArchVariants adds architectures with their own images; Arch, Images
+	// and Params are the default (tb-templates docs/FORMAT.md).
+	ArchVariants map[string]ArchVariant `json:"arch_variants,omitempty" yaml:"arch_variants"`
 
 	// Source is set by the loader.
 	Source string `json:"-" yaml:"-"`
@@ -68,14 +90,105 @@ func (t *Template) ServicePort(svc string) int {
 	return DefaultServicePorts[svc]
 }
 
-// Drivers returns the compatible drivers (keys of Images), sorted.
+// Drivers returns the compatible drivers on any architecture (keys of
+// Images and of all arch variants' images), sorted.
 func (t *Template) Drivers() []string {
-	out := make([]string, 0, len(t.Images))
+	set := map[string]bool{}
 	for d := range t.Images {
+		set[d] = true
+	}
+	for _, v := range t.ArchVariants {
+		for d := range v.Images {
+			set[d] = true
+		}
+	}
+	out := make([]string, 0, len(set))
+	for d := range set {
 		out = append(out, d)
 	}
 	sort.Strings(out)
 	return out
+}
+
+// Archs returns the architectures the template has images for (Arch plus
+// the arch variants), sorted. Empty means any architecture.
+func (t *Template) Archs() []string {
+	if len(t.Arch) == 0 && len(t.ArchVariants) == 0 {
+		return nil
+	}
+	set := map[string]bool{}
+	for _, a := range t.Arch {
+		set[a] = true
+	}
+	for a := range t.ArchVariants {
+		set[a] = true
+	}
+	out := make([]string, 0, len(set))
+	for a := range set {
+		out = append(out, a)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ForArch returns the images and params for a node architecture. A variant
+// for arch wins; otherwise the default images apply if arch is in Arch (or
+// Arch is empty, or the node didn't report its arch). ok is false if the
+// template has no images for arch. The returned maps must not be modified.
+func (t *Template) ForArch(arch string) (images map[string]Image, params map[string]string, ok bool) {
+	arch = NormalizeArch(arch)
+	if v, found := t.ArchVariants[arch]; found && arch != "" {
+		if len(v.Params) == 0 {
+			return v.Images, t.Params, true
+		}
+		merged := make(map[string]string, len(t.Params)+len(v.Params))
+		for k, val := range t.Params {
+			merged[k] = val
+		}
+		for k, val := range v.Params {
+			merged[k] = val
+		}
+		return v.Images, merged, true
+	}
+	if arch == "" || len(t.Arch) == 0 {
+		return t.Images, t.Params, true
+	}
+	for _, a := range t.Arch {
+		if a == arch {
+			return t.Images, t.Params, true
+		}
+	}
+	return nil, nil, false
+}
+
+// DriversFor returns the drivers the template offers on an architecture,
+// sorted (nil if it has no images there).
+func (t *Template) DriversFor(arch string) []string {
+	images, _, ok := t.ForArch(arch)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(images))
+	for d := range images {
+		out = append(out, d)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// LocalImage returns the local:<name> file a node needs to run the image
+// with this driver ("" if none): the image itself, or for docker-qemu the
+// boot image (param docker_qemu.boot_image).
+func LocalImage(driver string, img Image, params map[string]string) string {
+	if name, ok := strings.CutPrefix(img.URL, "local:"); ok {
+		return name
+	}
+	if driver == "docker-qemu" {
+		if name, ok := strings.CutPrefix(params["docker_qemu.boot_image"], "local:"); ok {
+			return name
+		}
+	}
+	return ""
 }
 
 // Supports reports whether the template supports a service.
@@ -94,6 +207,25 @@ func (t *Template) normalize() error {
 	}
 	if len(t.Images) == 0 {
 		return fmt.Errorf("template %s: no images", t.ID)
+	}
+	// Copies: the loader keeps the parsed templates (lastGood), and earlier
+	// results may still be read concurrently.
+	if len(t.Arch) > 0 {
+		archs := make([]string, len(t.Arch))
+		for i, a := range t.Arch {
+			archs[i] = NormalizeArch(a)
+		}
+		t.Arch = archs
+	}
+	if len(t.ArchVariants) > 0 {
+		variants := make(map[string]ArchVariant, len(t.ArchVariants))
+		for a, v := range t.ArchVariants {
+			if len(v.Images) == 0 {
+				return fmt.Errorf("template %s: arch variant %s has no images", t.ID, a)
+			}
+			variants[NormalizeArch(a)] = v
+		}
+		t.ArchVariants = variants
 	}
 	if t.Name == "" {
 		t.Name = t.ID

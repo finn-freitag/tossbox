@@ -244,7 +244,7 @@
      },
      "family": {
       "type": "string",
-      "description": "linux | windows | android | macos | ios | chromeos | browser"
+      "description": "linux | bsd | windows | android | macos | ios | chromeos | browser"
      },
      "version": {
       "type": "string"
@@ -286,6 +286,23 @@
      "gpu": {
       "type": "string",
       "description": "required | recommended | empty"
+     },
+     "arch": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Node architectures the template has images for (x86_64, arm64); empty = any"
+     },
+     "arch_drivers": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "description": "Drivers per architecture; omitted if the template runs on any architecture"
      }
     }
    },
@@ -342,6 +359,10 @@
         },
         "host_cores": {
          "type": "integer"
+        },
+        "arch": {
+         "type": "string",
+         "description": "x86_64 | arm64; empty if the agent doesn't report it"
         }
        }
       }

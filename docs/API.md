@@ -127,11 +127,14 @@ Templates visible to the current user (filtered by `allowed_templates` and `allo
     "min_resources": { "vcpus": 1, "cpu_cap_percent": 0, "ram_mb": 512, "storage_gb": 8 },
     "default_resources": { "vcpus": 2, "cpu_cap_percent": 0, "ram_mb": 2048, "storage_gb": 20 },
     "license": false,
-    "source": "https://raw.githubusercontent.com/finn-freitag/tb-templates/main/catalog.json"
+    "source": "https://raw.githubusercontent.com/finn-freitag/tb-templates/main/catalog.json",
+    "gpu": "",
+    "arch": ["arm64", "x86_64"],
+    "arch_drivers": { "arm64": ["docker-qemu", "libvirt"], "x86_64": ["docker-qemu", "libvirt"] }
   }
 ]
 ```
-`available_drivers`: compatible drivers that are enabled on at least one online node and allowed for the user. `default_services` = the global default services (ssh, rdp on; vnc off), filtered to what the template supports. `license: true` for Windows templates.
+`available_drivers`: compatible drivers that are enabled on at least one online node (whose architecture the template has an image for) and allowed for the user. `arch`: node architectures the template has images for (`[]` = any); `arch_drivers`: the drivers per architecture (templates can have different images per architecture, see tb-templates `arch_variants`; omitted if the template runs anywhere). Devices are only placed on nodes whose architecture has an image for the driver, and the node gets that architecture's image and params. `default_services` = the global default services (ssh, rdp on; vnc off), filtered to what the template supports. `license: true` for Windows templates.
 
 ### `POST /api/templates/reload` (admin)
 Re-reads all template sources. → `{"count": 12, "errors": []}`.
@@ -152,7 +155,8 @@ Everything the create-device form needs in one call.
       "free": { "vcpus": 0, "cpu_percent": 20, "ram_mb": 8192, "storage_gb": 150 },
       "fixed_slots_free": { "orchard": 0 },
       "license_pools": [ { "name": "win-retail-pro", "type": "retail", "free": 2 } ],
-      "host_cores": 12
+      "host_cores": 12,
+      "arch": "x86_64"
     }
   ],
   "license_pools": [ { "name": "win-retail-pro", "type": "retail", "free": 2 } ],
