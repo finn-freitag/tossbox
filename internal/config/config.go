@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/finn-freitag/tossbox/internal/artifactstore"
 )
 
 // DefaultTemplateSource is the official tb-templates catalog.
@@ -62,6 +64,13 @@ type Config struct {
 	AdminUsername string
 	AdminPassword string
 
+	// Artifacts: storage of off-node backups and captured images.
+	Artifacts artifactstore.Config
+	// ArtifactMaxBytes is the size limit of a single artifact.
+	ArtifactMaxBytes int64
+	// ArtifactTokenTTL is the lifetime of upload/download tokens for agents.
+	ArtifactTokenTTL time.Duration
+
 	SessionTTL    time.Duration
 	SecureCookies bool
 	LogLevel      string
@@ -99,6 +108,9 @@ func Load() (*Config, error) {
 		LogFormat:               env("TOSSBOX_LOG_FORMAT", "text"),
 	}
 	c.ACMECacheDir = env("TOSSBOX_ACME_CACHE_DIR", c.DataDir+"/acme")
+	if err := c.loadArtifacts(); err != nil {
+		return nil, err
+	}
 
 	var err error
 	if c.PortRangeStart, c.PortRangeEnd, err = portRange(env("TOSSBOX_PORT_RANGE", "40000-49999")); err != nil {
@@ -195,4 +207,63 @@ func portOf(listen string) string {
 		return listen[i+1:]
 	}
 	return listen
+}
+
+// loadArtifacts reads the TOSSBOX_ARTIFACTS_* variables.
+func (c *Config) loadArtifacts() error {
+	a := artifactstore.Config{
+		Backend:          strings.ToLower(env("TOSSBOX_ARTIFACTS_BACKEND", "local")),
+		Dir:              env("TOSSBOX_ARTIFACTS_DIR", c.DataDir+"/artifacts"),
+		S3Endpoint:       env("TOSSBOX_ARTIFACTS_S3_ENDPOINT", ""),
+		S3Region:         env("TOSSBOX_ARTIFACTS_S3_REGION", ""),
+		S3Bucket:         env("TOSSBOX_ARTIFACTS_S3_BUCKET", ""),
+		S3Prefix:         env("TOSSBOX_ARTIFACTS_S3_PREFIX", ""),
+		S3AccessKey:      env("TOSSBOX_ARTIFACTS_S3_ACCESS_KEY", ""),
+		S3SecretKey:      env("TOSSBOX_ARTIFACTS_S3_SECRET_KEY", ""),
+		S3PathStyle:      strings.ToLower(env("TOSSBOX_ARTIFACTS_S3_PATH_STYLE", "auto")),
+		S3Insecure:       env("TOSSBOX_ARTIFACTS_S3_INSECURE", "false") == "true",
+		ResticBinary:     env("TOSSBOX_ARTIFACTS_RESTIC_BINARY", "restic"),
+		ResticRepository: env("TOSSBOX_ARTIFACTS_RESTIC_REPOSITORY", ""),
+		ResticPassword:   env("TOSSBOX_ARTIFACTS_RESTIC_PASSWORD", ""),
+	}
+	if f := env("TOSSBOX_ARTIFACTS_RESTIC_PASSWORD_FILE", ""); f != "" && a.ResticPassword == "" {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return fmt.Errorf("TOSSBOX_ARTIFACTS_RESTIC_PASSWORD_FILE: %w", err)
+		}
+		a.ResticPassword = strings.TrimRight(string(b), "\r\n")
+	}
+	if a.S3SecretKey == "" {
+		if f := env("TOSSBOX_ARTIFACTS_S3_SECRET_KEY_FILE", ""); f != "" {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				return fmt.Errorf("TOSSBOX_ARTIFACTS_S3_SECRET_KEY_FILE: %w", err)
+			}
+			a.S3SecretKey = strings.TrimSpace(string(b))
+		}
+	}
+	if v := env("TOSSBOX_ARTIFACTS_S3_PART_SIZE_MB", ""); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 5 {
+			return fmt.Errorf("TOSSBOX_ARTIFACTS_S3_PART_SIZE_MB: want a number >= 5, got %q", v)
+		}
+		a.S3PartSize = n << 20
+	}
+	switch a.Backend {
+	case "local", "s3", "restic":
+	default:
+		return fmt.Errorf("TOSSBOX_ARTIFACTS_BACKEND: want local, s3 or restic, got %q", a.Backend)
+	}
+	c.Artifacts = a
+	gb, err := strconv.ParseInt(env("TOSSBOX_ARTIFACTS_MAX_SIZE_GB", "500"), 10, 64)
+	if err != nil || gb < 1 {
+		return fmt.Errorf("TOSSBOX_ARTIFACTS_MAX_SIZE_GB: want a positive number")
+	}
+	c.ArtifactMaxBytes = gb << 30
+	ttl, err := time.ParseDuration(env("TOSSBOX_ARTIFACTS_TOKEN_TTL", "24h"))
+	if err != nil || ttl < 10*time.Minute || ttl > 7*24*time.Hour {
+		return fmt.Errorf("TOSSBOX_ARTIFACTS_TOKEN_TTL: want a duration between 10m and 168h")
+	}
+	c.ArtifactTokenTTL = ttl
+	return nil
 }

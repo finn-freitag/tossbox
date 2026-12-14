@@ -19,6 +19,9 @@ services:
       TOSSBOX_GUACAMOLE_UPSTREAM: http://127.0.0.1:${GUACAMOLE_PORT:-8081}
     volumes:
       - tossbox-data:/data
+      # Off-node backups and captured images (TOSSBOX_ARTIFACTS_BACKEND=local).
+      # Point this at a large disk, e.g. ./artifacts:/artifacts.
+      - tossbox-artifacts:/artifacts
     depends_on:
       postgres:
         condition: service_healthy
@@ -60,4 +63,5 @@ services:
 
 volumes:
   tossbox-data:
+  tossbox-artifacts:
   postgres-data:
