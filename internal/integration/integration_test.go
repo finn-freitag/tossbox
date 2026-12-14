@@ -28,6 +28,7 @@ import (
 	"github.com/finn-freitag/tb-proto/enroll"
 	agentv1 "github.com/finn-freitag/tb-proto/gen/agent/v1"
 	"github.com/finn-freitag/tossbox/internal/api"
+	"github.com/finn-freitag/tossbox/internal/artifactstore"
 	"github.com/finn-freitag/tossbox/internal/catalog"
 	"github.com/finn-freitag/tossbox/internal/config"
 	"github.com/finn-freitag/tossbox/internal/core"
@@ -139,7 +140,11 @@ func setup(t *testing.T) *env {
 		DefaultResources: catalog.Resources{VCPUs: 1, RAMMB: 1024},
 		Images:           map[string]catalog.Image{"browser": {URL: "docker://jlesage/firefox", Format: "container"}},
 	})
-	svc := core.New(core.Deps{Config: cfg, Store: st, Catalog: cat, Box: box, Events: events.NewBroker(), CA: ca, Log: log})
+	blobs, err := artifactstore.NewLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := core.New(core.Deps{Config: cfg, Store: st, Catalog: cat, Box: box, Events: events.NewBroker(), CA: ca, Log: log, Artifacts: blobs})
 	if _, err := svc.EnsureAdmin(ctx, "admin", "adminpass"); err != nil {
 		t.Fatal(err)
 	}
@@ -208,6 +213,8 @@ type agent struct {
 	// backups and restore state reported in statuses
 	backups    []*agentv1.BackupStatus
 	restoreRev int64
+	// caps replaces the default capabilities in Hello (v0.9 tests).
+	caps *agentv1.Capabilities
 }
 
 func enrollAgent(t *testing.T, addr, token string) (*agent, error) {
@@ -250,28 +257,40 @@ func (a *agent) connect(addr string, devices []*agentv1.DeviceStatus) (*agentv1.
 		return nil, err
 	}
 	a.stream = stream
+	caps := a.caps
+	if caps == nil {
+		caps = defaultCaps()
+	}
 	err = stream.Send(&agentv1.AgentMessage{Msg: &agentv1.AgentMessage_Hello{Hello: &agentv1.Hello{
 		AgentVersion: "test",
-		Capabilities: &agentv1.Capabilities{
-			Arch: "x86_64", Os: "linux", HostCores: 8, HostRamMb: 32768, HostStorageGb: 1000,
-			Limits: &agentv1.NodeLimits{RamMb: 16384, CpuPercent: 70, StorageGb: 300},
-			Drivers: []*agentv1.DriverCapabilities{{Name: "libvirt", Families: []string{"linux", "windows"},
-				Services: []string{"ssh", "rdp", "vnc", "http", "https"}, Healthy: true,
-				NetworkPolicies: []string{"internet", "offline"}, GpuMode: "sriov", GpuSlots: 1, PasswordReset: true, Backups: true},
-				{Name: "browser", Families: []string{"browser"}, Services: []string{"vnc", "http", "https"}, Healthy: true,
-					NetworkPolicies: []string{"internet", "offline"}}},
-			LicensePools: []*agentv1.LicensePoolInfo{{Name: "win-retail", Type: "retail", Total: 1}},
-		},
-		Devices: devices,
+		Capabilities: caps,
+		Devices:      devices,
 	}}})
 	if err != nil {
 		return nil, err
 	}
+	return a.afterHello(stream)
+}
+
+func defaultCaps() *agentv1.Capabilities {
+	return &agentv1.Capabilities{
+		Arch: "x86_64", Os: "linux", HostCores: 8, HostRamMb: 32768, HostStorageGb: 1000,
+		Limits: &agentv1.NodeLimits{RamMb: 16384, CpuPercent: 70, StorageGb: 300},
+		Drivers: []*agentv1.DriverCapabilities{{Name: "libvirt", Families: []string{"linux", "windows"},
+			Services: []string{"ssh", "rdp", "vnc", "http", "https"}, Healthy: true,
+			NetworkPolicies: []string{"internet", "offline"}, GpuMode: "sriov", GpuSlots: 1, PasswordReset: true, Backups: true},
+			{Name: "browser", Families: []string{"browser"}, Services: []string{"vnc", "http", "https"}, Healthy: true,
+				NetworkPolicies: []string{"internet", "offline"}}},
+		LicensePools: []*agentv1.LicensePoolInfo{{Name: "win-retail", Type: "retail", Total: 1}},
+	}
+}
+
+func (a *agent) afterHello(stream agentv1.NodeControl_ConnectClient) (*agentv1.Welcome, error) {
 	first, err := stream.Recv()
 	if err != nil {
 		return nil, err
 	}
-	a.in = make(chan *agentv1.DashboardMessage, 32)
+	a.in = make(chan *agentv1.DashboardMessage, 256)
 	go func() {
 		for {
 			m, err := stream.Recv()

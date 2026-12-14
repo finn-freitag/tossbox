@@ -214,3 +214,32 @@ func TestHelpfulMessages(t *testing.T) {
 		t.Errorf("quota: %v", err)
 	}
 }
+
+func TestDrainingAndFeatures(t *testing.T) {
+	st := model.DefaultSettings()
+	mk := func(id string, draining, artifacts bool) Node {
+		return Node{ID: id, Name: id, Online: true, Arch: "x86_64", HostCores: 8, HostRAMMB: 16384, HostStorageGB: 500, Draining: draining,
+			Drivers: map[string]DriverCaps{"libvirt": {Healthy: true, Services: []string{"ssh"}, BackupArtifacts: artifacts, Backends: []string{"a"}}}}
+	}
+	req := Request{Drivers: []string{"libvirt"}, Res: model.Resources{VCPUs: 1, RAMMB: 512, StorageGB: 10}}
+	if _, err := Pick([]Node{mk("n1", true, true)}, req, st); err == nil || !strings.Contains(err.Error(), "draining") {
+		t.Fatalf("draining node picked: %v", err)
+	}
+	req.NeedBackupArtifacts = true
+	p, err := Pick([]Node{mk("n1", false, false), mk("n2", false, true)}, req, st)
+	if err != nil || p.NodeID != "n2" {
+		t.Fatalf("backup artifacts: %v %v", p, err)
+	}
+	req.ExcludeNodes = []string{"n2"}
+	if _, err := Pick([]Node{mk("n2", false, true)}, req, st); err == nil {
+		t.Fatal("excluded node picked")
+	}
+	req.ExcludeNodes, req.Backend = nil, "b"
+	if why := Fit(mk("n2", false, true), "libvirt", req, st); !strings.Contains(why, "backend b") {
+		t.Fatalf("backend: %q", why)
+	}
+	req.Backend = ""
+	if why := Fit(mk("n2", true, true), "libvirt", req, st); why != "" {
+		t.Fatalf("fit ignores draining: %q", why)
+	}
+}
