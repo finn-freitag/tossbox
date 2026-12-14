@@ -74,6 +74,7 @@ export function limitText(v: number, fmt: (n: number) => string = String): strin
 
 export const familyLabel: Record<string, string> = {
   linux: 'Linux',
+  bsd: 'BSD',
   windows: 'Windows',
   android: 'Android',
   macos: 'macOS',

@@ -47,3 +47,69 @@ func TestLoadDirAndURL(t *testing.T) {
 		t.Fatalf("bad win template %+v", w)
 	}
 }
+
+const multiArchJSON = `{"schema":1,"templates":[{"id":"debian-13","family":"linux","arch":["x86_64"],
+"images":{"libvirt":{"url":"https://example.com/amd64.qcow2","format":"qcow2"},"docker-qemu":{"url":"docker://qemux/qemu","format":"container"}},
+"params":{"os_variant":"debian13","docker_qemu.boot_image":"https://example.com/amd64.qcow2"},
+"arch_variants":{"aarch64":{"images":{"libvirt":{"url":"https://example.com/arm64.qcow2","format":"qcow2"}},"params":{"firmware":"efi"}}}}]}`
+
+func TestArchVariants(t *testing.T) {
+	tpls, err := parseCatalog([]byte(multiArchJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := New(nil)
+	c.Set(tpls...)
+	tpl, _ := c.Get("debian-13")
+
+	if got := tpl.Archs(); len(got) != 2 || got[0] != "arm64" || got[1] != "x86_64" {
+		t.Fatalf("archs %v (aarch64 must be normalized)", got)
+	}
+	if got := tpl.Drivers(); len(got) != 2 {
+		t.Fatalf("drivers %v", got)
+	}
+	imgs, params, ok := tpl.ForArch("arm64")
+	if !ok || imgs["libvirt"].URL != "https://example.com/arm64.qcow2" || len(imgs) != 1 {
+		t.Fatalf("arm64 images %v ok=%v", imgs, ok)
+	}
+	if params["firmware"] != "efi" || params["os_variant"] != "debian13" {
+		t.Fatalf("arm64 params not merged: %v", params)
+	}
+	if tpl.Params["firmware"] != "" {
+		t.Fatal("merging modified the default params")
+	}
+	for _, arch := range []string{"x86_64", "amd64", ""} {
+		imgs, params, ok := tpl.ForArch(arch)
+		if !ok || imgs["libvirt"].URL != "https://example.com/amd64.qcow2" || params["firmware"] != "" {
+			t.Fatalf("%q: images %v params %v ok=%v", arch, imgs, params, ok)
+		}
+	}
+	if _, _, ok := tpl.ForArch("riscv64"); ok {
+		t.Fatal("riscv64 must not have images")
+	}
+	if got := tpl.DriversFor("arm64"); len(got) != 1 || got[0] != "libvirt" {
+		t.Fatalf("arm64 drivers %v", got)
+	}
+	if tpl.DriversFor("riscv64") != nil {
+		t.Fatal("riscv64 drivers")
+	}
+
+	// No arch at all: any architecture gets the default images.
+	any := Template{ID: "x", Images: map[string]Image{"lxc": {URL: "incus:images:debian/13"}}}
+	if _, _, ok := any.ForArch("arm64"); !ok || any.Archs() != nil {
+		t.Fatal("template without arch must run anywhere")
+	}
+}
+
+func TestLocalImage(t *testing.T) {
+	if got := LocalImage("libvirt", Image{URL: "local:win.qcow2"}, nil); got != "win.qcow2" {
+		t.Fatal(got)
+	}
+	boot := map[string]string{"docker_qemu.boot_image": "local:nixos.qcow2"}
+	if got := LocalImage("docker-qemu", Image{URL: "docker://qemux/qemu"}, boot); got != "nixos.qcow2" {
+		t.Fatal(got)
+	}
+	if got := LocalImage("libvirt", Image{URL: "https://x/y.qcow2"}, boot); got != "" {
+		t.Fatal(got)
+	}
+}

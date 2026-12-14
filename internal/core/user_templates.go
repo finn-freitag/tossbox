@@ -142,7 +142,13 @@ func (s *Service) SaveAsTemplate(ctx context.Context, p Principal, id string, re
 			}
 		}
 	}
-	base.Images, base.Source, base.Arch = nil, "", nil
+	// A personal template is one image of one driver and arch: drop the
+	// catalog's images and arch variants and keep the params the device
+	// actually ran with (those of its node's arch variant).
+	base.Images, base.Source, base.Arch, base.ArchVariants = nil, "", nil, nil
+	if len(ts.Params) > 0 {
+		base.Params = ts.Params
+	}
 	base.License = false
 	base.DefaultResources = catalog.Resources{VCPUs: d.Res.VCPUs, CPUCapPercent: d.Res.CPUCapPercent, RAMMB: d.Res.RAMMB, StorageGB: d.Res.StorageGB}
 	base.MinResources.StorageGB = max(base.MinResources.StorageGB, d.Res.StorageGB)
@@ -287,6 +293,7 @@ func userCatalogTemplate(t *store.UserTemplate) *catalog.Template {
 	tpl.Version = t.CreatedAt.UTC().Format("20060102150405")
 	tpl.Images = map[string]catalog.Image{t.Driver: {URL: "artifact:" + t.ArtifactID, Format: info.GetFormat(), SHA256: t.SHA256}}
 	tpl.Source = "user"
+	tpl.ArchVariants = nil // single-arch: only nodes with t.Driver and t.Arch
 	if t.Arch != "" {
 		tpl.Arch = []string{t.Arch}
 	}
@@ -337,6 +344,7 @@ func (s *Service) userTemplateViews(ctx context.Context, p Principal, st model.S
 			CompatibleDrivers: []string{t.Driver}, AvailableDrivers: avail,
 			SupportedServices: nonNil(tpl.SupportedServices), DefaultServices: DefaultServicesFor(tpl, st),
 			MinResources: tpl.MinResources, DefaultResources: tpl.DefaultResources, Source: src, GPU: tpl.Params["gpu"],
+			Arch: nonNil(tpl.Archs()), ArchDrivers: archDrivers(tpl),
 		})
 	}
 	return out

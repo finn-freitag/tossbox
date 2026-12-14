@@ -2,7 +2,7 @@
 import type { BackupExport, BackupExportPolicy, DeviceMove, DeviceResize, ResizeCapabilities } from './artifacts'
 
 export type Role = 'admin' | 'user'
-export type Family = 'linux' | 'windows' | 'android' | 'macos' | 'ios' | 'chromeos' | 'browser'
+export type Family = 'linux' | 'bsd' | 'windows' | 'android' | 'macos' | 'ios' | 'chromeos' | 'browser'
 export type NetworkPolicy = 'internet' | 'offline'
 export type ServiceName = 'ssh' | 'rdp' | 'vnc' | 'adb' | 'http' | 'https'
 export type Exposure = 'public' | 'tailscale' | 'none'
@@ -107,6 +107,10 @@ export interface Template {
   source: string
   /** "required", "recommended" or "" */
   gpu?: string
+  /** Node architectures with images (empty = any) */
+  arch?: string[]
+  /** Drivers per architecture (absent = same drivers everywhere) */
+  arch_drivers?: Record<string, string[]>
 }
 
 export interface LicensePoolSummary {
@@ -131,6 +135,8 @@ export interface CreateOptionNode {
   fixed_slots_free: Record<string, number>
   license_pools: LicensePoolSummary[]
   host_cores: number
+  /** x86_64, arm64; "" = unknown */
+  arch?: string
 }
 
 export interface ServiceCatalogEntry {

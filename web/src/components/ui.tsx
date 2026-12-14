@@ -219,6 +219,7 @@ export function Badge({ tone = 'neutral', children }: { tone?: string; children:
 
 const familyColor: Record<Family, string> = {
   linux: 'var(--c-linux)',
+  bsd: 'var(--c-bsd)',
   windows: 'var(--c-windows)',
   android: 'var(--c-android)',
   macos: 'var(--c-macos)',
@@ -229,7 +230,7 @@ const familyColor: Record<Family, string> = {
 
 /** Simple, brand-neutral OS glyph: colored tile with a short label. */
 export function OsIcon({ family, size = 32 }: { family: Family; size?: number }) {
-  const text = { linux: 'Lx', windows: 'Win', android: 'And', macos: 'mac', ios: 'iOS', chromeos: 'CrOS', browser: 'Web' }[family]
+  const text = { linux: 'Lx', bsd: 'BSD', windows: 'Win', android: 'And', macos: 'mac', ios: 'iOS', chromeos: 'CrOS', browser: 'Web' }[family]
   return (
     <span
       className="os-icon"

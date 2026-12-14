@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"sort"
-	"strings"
 
 	"github.com/finn-freitag/tossbox/internal/catalog"
 	"github.com/finn-freitag/tossbox/internal/model"
@@ -29,26 +28,49 @@ type TemplateView struct {
 	Source            string            `json:"source"`
 	// GPU is the template's GPU need: "required", "recommended" or "".
 	GPU string `json:"gpu"`
+	// Arch lists the node architectures the template has images for
+	// (empty = any); ArchDrivers the drivers per architecture.
+	Arch        []string            `json:"arch"`
+	ArchDrivers map[string][]string `json:"arch_drivers,omitempty"`
 }
 
 // availableDrivers returns the template's drivers that some online node can
-// run: healthy driver and, for local:<name> images, the image on the node.
+// run: an image for the node's architecture, healthy driver and, for
+// local:<name> images, the image on the node.
 func availableDrivers(t *catalog.Template, nodes []scheduler.Node) map[string]bool {
 	out := map[string]bool{}
 	for _, n := range nodes {
 		if !n.Online {
 			continue
 		}
+		images, params, ok := t.ForArch(n.Arch)
+		if !ok {
+			continue
+		}
 		for name, d := range n.Drivers {
-			img, ok := t.Images[name]
+			img, ok := images[name]
 			if !ok || !d.Healthy {
 				continue
 			}
-			if local, isLocal := strings.CutPrefix(img.URL, "local:"); isLocal && !slices.Contains(n.LocalImages, local) {
+			if local := catalog.LocalImage(name, img, params); local != "" && !slices.Contains(n.LocalImages, local) {
 				continue
 			}
 			out[name] = true
 		}
+	}
+	return out
+}
+
+// archDrivers maps each architecture of a template to its drivers; nil if
+// the template runs on any architecture.
+func archDrivers(t *catalog.Template) map[string][]string {
+	archs := t.Archs()
+	if len(archs) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(archs))
+	for _, a := range archs {
+		out[a] = nonNil(t.DriversFor(a))
 	}
 	return out
 }
@@ -91,7 +113,7 @@ func (s *Service) templateViews(p Principal, st model.Settings, nodes []schedule
 			CompatibleDrivers: t.Drivers(), AvailableDrivers: nonNil(avail),
 			SupportedServices: nonNil(t.SupportedServices), DefaultServices: DefaultServicesFor(t, st),
 			MinResources: t.MinResources, DefaultResources: t.DefaultResources, License: t.License, Source: t.Source,
-			GPU: t.Params["gpu"],
+			GPU: t.Params["gpu"], Arch: nonNil(t.Archs()), ArchDrivers: archDrivers(t),
 		})
 	}
 	return out
@@ -126,6 +148,8 @@ type CreateNodeOption struct {
 	FixedSlotsFree map[string]int      `json:"fixed_slots_free"`
 	LicensePools   []LicensePoolOption `json:"license_pools"`
 	HostCores      int                 `json:"host_cores"`
+	// Arch is the node's architecture (x86_64, arm64; "" = unknown).
+	Arch string `json:"arch"`
 }
 
 // LicensePoolOption is a license pool with its free key count.
@@ -203,6 +227,7 @@ func (s *Service) CreateOptionsFor(ctx context.Context, p Principal) (*CreateOpt
 		opt := CreateNodeOption{
 			ID: sn.ID, Name: sn.Name, Status: s.nodeStatus(nodes[i]), Drivers: []string{},
 			Free: sn.Free(st), FixedSlotsFree: sn.FreeSlots(st), LicensePools: []LicensePoolOption{}, HostCores: sn.HostCores,
+			Arch: sn.Arch,
 		}
 		for name, d := range sn.Drivers {
 			if !model.Allows(q.AllowedDrivers, name) {

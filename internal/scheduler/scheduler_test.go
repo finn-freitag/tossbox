@@ -243,3 +243,76 @@ func TestDrainingAndFeatures(t *testing.T) {
 		t.Fatalf("fit ignores draining: %q", why)
 	}
 }
+
+func TestArchImages(t *testing.T) {
+	s := model.DefaultSettings()
+	x86 := homelab()
+	arm := homelab()
+	arm.ID, arm.Name, arm.Arch = "n2", "pi", "arm64"
+	arm.HostRAMMB, arm.Limits.RAMMB = 65536, 65536 // more free RAM: preferred when eligible
+	arm.Drivers = map[string]DriverCaps{
+		"libvirt":     {Families: []string{"linux"}, Services: []string{"ssh"}, Healthy: true},
+		"docker-qemu": {Families: []string{"linux"}, Services: []string{"ssh"}, Healthy: true},
+	}
+	x86.Drivers["docker-qemu"] = DriverCaps{Families: []string{"linux"}, Services: []string{"ssh"}, Healthy: true}
+	r := Request{
+		Family: "linux", Arch: []string{"x86_64"}, Drivers: []string{"docker-qemu", "libvirt"},
+		Res: model.Resources{VCPUs: 1, RAMMB: 1024, StorageGB: 10}, Services: []string{"ssh"},
+		Images: map[string]string{"libvirt": "https://x/amd64.qcow2", "docker-qemu": "docker://qemux/qemu"},
+	}
+
+	// Without an arm64 variant the arm64 node is not eligible.
+	p, err := Pick([]Node{x86, arm}, r, s)
+	if err != nil || p.NodeID != "n1" {
+		t.Fatalf("want x86 node: %+v %v", p, err)
+	}
+	r.NodeID = "n2"
+	if _, err := Pick([]Node{x86, arm}, r, s); err == nil || !strings.Contains(err.Error(), "architecture arm64 not supported by template (supported: x86_64)") {
+		t.Fatalf("arch not reported: %v", err)
+	}
+
+	// The arm64 variant only has libvirt.
+	r.ArchImages = map[string]map[string]string{"arm64": {"libvirt": "https://x/arm64.qcow2"}}
+	p, err = Pick([]Node{x86, arm}, r, s)
+	if err != nil || p.NodeID != "n2" || p.Driver != "libvirt" {
+		t.Fatalf("want arm64 libvirt: %+v %v", p, err)
+	}
+	r.Drivers = []string{"docker-qemu"}
+	if _, err := Pick([]Node{x86, arm}, r, s); err == nil || !strings.Contains(err.Error(), "pi/docker-qemu: template has no arm64 image") {
+		t.Fatalf("missing variant driver not reported: %v", err)
+	}
+
+	// local: images of the variant are checked on the node.
+	r.Drivers = []string{"libvirt"}
+	r.ArchImages["arm64"]["libvirt"] = "local:nixos-arm64.qcow2"
+	if _, err := Pick([]Node{x86, arm}, r, s); err == nil || !strings.Contains(err.Error(), "nixos-arm64.qcow2 is not on this node") {
+		t.Fatalf("variant local image: %v", err)
+	}
+
+	// Nodes that don't report an arch (old agents) get the default images.
+	r.NodeID = ""
+	arm.Arch = ""
+	if p, err := Pick([]Node{arm}, r, s); err != nil || p.NodeID != "n2" {
+		t.Fatalf("unknown arch: %+v %v", p, err)
+	}
+}
+
+func TestFitArchImages(t *testing.T) {
+	s := model.DefaultSettings()
+	arm := homelab()
+	arm.Arch = "arm64"
+	arm.Drivers["docker-qemu"] = DriverCaps{Families: []string{"linux"}, Services: []string{"ssh"}, Healthy: true}
+	r := Request{Family: "linux", Arch: []string{"x86_64"}, Res: model.Resources{VCPUs: 1, RAMMB: 1024, StorageGB: 10},
+		Images:     map[string]string{"libvirt": "https://x/amd64.qcow2", "docker-qemu": "docker://q"},
+		ArchImages: map[string]map[string]string{"arm64": {"libvirt": "https://x/arm64.qcow2"}}}
+	if why := Fit(arm, "libvirt", r, s); why != "" {
+		t.Fatalf("arm64 variant: %q", why)
+	}
+	if why := Fit(arm, "docker-qemu", r, s); !strings.Contains(why, "no arm64 image") {
+		t.Fatalf("driver without variant image: %q", why)
+	}
+	r.ArchImages = nil
+	if why := Fit(arm, "libvirt", r, s); !strings.Contains(why, "architecture arm64") {
+		t.Fatalf("arch: %q", why)
+	}
+}

@@ -1,0 +1,107 @@
+package core
+
+import (
+	"encoding/json"
+	"reflect"
+	"testing"
+
+	"github.com/finn-freitag/tossbox/internal/catalog"
+	"github.com/finn-freitag/tossbox/internal/model"
+	"github.com/finn-freitag/tossbox/internal/scheduler"
+	"github.com/finn-freitag/tossbox/internal/store"
+)
+
+func multiArchTemplate() *catalog.Template {
+	return &catalog.Template{
+		ID: "nixos", Family: "linux", Arch: []string{"x86_64"},
+		Images: map[string]catalog.Image{
+			"libvirt":     {URL: "https://example.com/amd64.qcow2"},
+			"docker-qemu": {URL: "docker://qemux/qemu"},
+		},
+		Params: map[string]string{"docker_qemu.boot_image": "https://example.com/amd64.qcow2"},
+		ArchVariants: map[string]catalog.ArchVariant{"arm64": {
+			Images: map[string]catalog.Image{
+				"libvirt":     {URL: "local:nixos-arm64.qcow2"},
+				"docker-qemu": {URL: "docker://qemux/qemu-arm"},
+			},
+			Params: map[string]string{"docker_qemu.boot_image": "local:nixos-arm64.qcow2"},
+		}},
+	}
+}
+
+func TestAvailableDriversByArch(t *testing.T) {
+	tpl := multiArchTemplate()
+	healthy := map[string]scheduler.DriverCaps{"libvirt": {Healthy: true}, "docker-qemu": {Healthy: true}}
+	arm := scheduler.Node{Online: true, Arch: "arm64", Drivers: healthy}
+	x86 := scheduler.Node{Online: true, Arch: "x86_64", Drivers: healthy}
+	riscv := scheduler.Node{Online: true, Arch: "riscv64", Drivers: healthy}
+
+	if got := availableDrivers(tpl, []scheduler.Node{arm, riscv}); len(got) != 0 {
+		t.Fatalf("arm64 without the local image / riscv64 must offer nothing: %v", got)
+	}
+	arm.LocalImages = []string{"nixos-arm64.qcow2"}
+	if got := availableDrivers(tpl, []scheduler.Node{arm}); !got["libvirt"] || !got["docker-qemu"] {
+		t.Fatalf("arm64 with local image: %v", got)
+	}
+	if got := availableDrivers(tpl, []scheduler.Node{x86}); !got["libvirt"] || !got["docker-qemu"] {
+		t.Fatalf("x86_64: %v", got)
+	}
+
+	want := map[string][]string{"arm64": {"docker-qemu", "libvirt"}, "x86_64": {"docker-qemu", "libvirt"}}
+	if got := archDrivers(tpl); !reflect.DeepEqual(got, want) {
+		t.Fatalf("archDrivers %v", got)
+	}
+	if archDrivers(&catalog.Template{Images: tpl.Images}) != nil {
+		t.Fatal("template without arch runs anywhere")
+	}
+}
+
+func TestSchedImages(t *testing.T) {
+	tpl := multiArchTemplate()
+	imgs, params, _ := tpl.ForArch("arm64")
+	got := schedImages(imgs, params)
+	want := map[string]string{"libvirt": "local:nixos-arm64.qcow2", "docker-qemu": "local:nixos-arm64.qcow2"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("arm64 %v", got)
+	}
+	got = schedImages(tpl.Images, tpl.Params)
+	if got["docker-qemu"] != "docker://qemux/qemu" || got["libvirt"] != "https://example.com/amd64.qcow2" {
+		t.Fatalf("x86_64 %v", got)
+	}
+}
+
+// A personal template captured from a multi-arch catalog template is one
+// image of one driver and arch: the base's arch variants must not let it
+// schedule on other architectures or drivers.
+func TestUserTemplateIsSingleArch(t *testing.T) {
+	base := multiArchTemplate()
+	raw, _ := json.Marshal(base)
+	ut := &store.UserTemplate{ID: "t1", Name: "mine", Family: "linux", Driver: "libvirt", Arch: "arm64",
+		ArtifactID: "a1", Template: raw}
+	tpl := userCatalogTemplate(ut)
+	if len(tpl.ArchVariants) != 0 {
+		t.Fatalf("arch variants kept: %v", tpl.ArchVariants)
+	}
+	if !reflect.DeepEqual(tpl.Archs(), []string{"arm64"}) || !reflect.DeepEqual(tpl.Drivers(), []string{"libvirt"}) {
+		t.Fatalf("archs %v drivers %v", tpl.Archs(), tpl.Drivers())
+	}
+	if got := archDrivers(tpl); !reflect.DeepEqual(got, map[string][]string{"arm64": {"libvirt"}}) {
+		t.Fatalf("arch drivers: %v", got)
+	}
+	caps := map[string]scheduler.DriverCaps{
+		"libvirt":     {Healthy: true, ImageCapture: true},
+		"docker-qemu": {Healthy: true, ImageCapture: true},
+	}
+	x86 := scheduler.Node{ID: "x", Name: "x", Online: true, Arch: "x86_64", HostCores: 8, HostRAMMB: 65536, HostStorageGB: 500, Drivers: caps}
+	arm := scheduler.Node{ID: "a", Name: "a", Online: true, Arch: "arm64", HostCores: 8, HostRAMMB: 8192, HostStorageGB: 500, Drivers: caps}
+	req := scheduler.Request{Family: "linux", Arch: tpl.Arch, Drivers: tpl.Drivers(), NeedImageCapture: true,
+		Res: model.Resources{VCPUs: 1, RAMMB: 512, StorageGB: 10}, Images: schedImages(tpl.Images, tpl.Params)}
+	p, err := scheduler.Pick([]scheduler.Node{x86, arm}, req, model.DefaultSettings())
+	if err != nil || p.NodeID != "a" || p.Driver != "libvirt" {
+		t.Fatalf("placement %+v %v", p, err)
+	}
+	req.NodeID = "x"
+	if _, err := scheduler.Pick([]scheduler.Node{x86, arm}, req, model.DefaultSettings()); err == nil {
+		t.Fatal("user template scheduled on another arch")
+	}
+}

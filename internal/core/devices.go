@@ -158,7 +158,7 @@ func (s *Service) createDevice(ctx context.Context, p Principal, req CreateDevic
 	}
 	var drivers []string
 	if req.Driver != "" {
-		if _, ok := tpl.Images[req.Driver]; !ok {
+		if !slices.Contains(tpl.Drivers(), req.Driver) {
 			return nil, model.Errf(model.CodeValidation, "template %s doesn't support driver %s (supported: %s)", tpl.ID, req.Driver, strings.Join(tpl.Drivers(), ", "))
 		}
 		if !model.Allows(u.Quota.AllowedDrivers, req.Driver) {
@@ -331,9 +331,15 @@ func (s *Service) createDevice(ctx context.Context, p Principal, req CreateDevic
 		Backend: origin.Backend, NeedBackupArtifacts: origin.NeedBackupArtifacts, NeedImageCapture: origin.NeedImageCapture,
 	}
 	if origin.RestoreArtifactID == "" {
-		// Restored devices don't use the template image.
-		for drv, img := range tpl.Images {
-			sreq.Images[drv] = img.URL
+		// Restored devices don't use the template image. Personal templates
+		// have no arch variants: their image is of one driver and arch.
+		sreq.Images = schedImages(tpl.Images, tpl.Params)
+		for arch := range tpl.ArchVariants {
+			imgs, params, _ := tpl.ForArch(arch)
+			if sreq.ArchImages == nil {
+				sreq.ArchImages = map[string]map[string]string{}
+			}
+			sreq.ArchImages[arch] = schedImages(imgs, params)
 		}
 	}
 	place, err := scheduler.Pick(snaps, sreq, st)
@@ -385,10 +391,20 @@ func (s *Service) createDevice(ctx context.Context, p Principal, req CreateDevic
 	if err != nil {
 		return nil, err
 	}
-	img := tpl.Images[place.Driver]
+	// Image and params of the node's architecture (arch variants).
+	images, params := tpl.Images, tpl.Params
+	for _, n := range snaps {
+		if n.ID == place.NodeID {
+			if imgs, p, ok := tpl.ForArch(n.Arch); ok {
+				images, params = imgs, p
+			}
+			break
+		}
+	}
+	img := images[place.Driver]
 	snap, _ := json.Marshal(templateSnapshot{
 		ID: tpl.ID, Version: tpl.Version, Family: tpl.Family, GuestProfile: tpl.GuestProfile,
-		Readiness: tpl.Readiness, DefaultUser: tpl.DefaultUser, Image: img, Params: tpl.Params, Icon: tpl.Icon,
+		Readiness: tpl.Readiness, DefaultUser: tpl.DefaultUser, Image: img, Params: params, Icon: tpl.Icon,
 	})
 	var expires *time.Time
 	if req.TTLHours > 0 {
@@ -438,6 +454,20 @@ func (s *Service) createDevice(ctx context.Context, p Principal, req CreateDevic
 	s.store.Audit(ctx, u.ID, "device.create", d.ID, map[string]any{"hostname": d.Hostname, "template": tpl.ID, "node": place.NodeID, "driver": place.Driver})
 	s.log.Info("device created", "device", d.ID, "hostname", host, "node", place.NodeID, "driver", place.Driver)
 	return s.publishDevice(ctx, d), nil
+}
+
+// schedImages maps each driver to the image reference the scheduler checks:
+// local:<file> if the node needs that file (the image, or a docker-qemu
+// boot image), otherwise the image URL.
+func schedImages(images map[string]catalog.Image, params map[string]string) map[string]string {
+	out := make(map[string]string, len(images))
+	for drv, img := range images {
+		out[drv] = img.URL
+		if local := catalog.LocalImage(drv, img, params); local != "" {
+			out[drv] = "local:" + local
+		}
+	}
+	return out
 }
 
 // driverServices returns the union of services that online, healthy nodes
