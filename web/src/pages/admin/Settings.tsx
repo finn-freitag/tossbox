@@ -4,7 +4,8 @@ import { Loader2 } from 'lucide-react'
 import { api } from '../../api/client'
 import { qk, useSettings } from '../../api/hooks'
 import type { ServiceName, Settings } from '../../api/types'
-import { ALL_SERVICES } from '../../api/types'
+import { ALL_SERVICES, emptyQuota } from '../../api/types'
+import { NotificationChannels } from '../../components/Notifications'
 import { ChipSelect, ErrorBox, Field, Loading, Switch, useToast } from '../../components/ui'
 import { errorMessage } from '../../util'
 
@@ -114,6 +115,41 @@ function SettingsForm({ initial }: { initial: Settings }) {
           <Toggle label="Allow public VNC" hint="VNC is unencrypted. When off, VNC can only be exposed via Tailscale or internally." checked={s.public_vnc_allowed} onChange={(v) => set('public_vnc_allowed', v)} />
           <Toggle label="Allow public ADB" hint="adb has no authentication and gives a root shell on Android devices. When off, ADB can only be exposed via Tailscale or internally." checked={s.public_adb_allowed} onChange={(v) => set('public_adb_allowed', v)} />
         </section>
+
+        <section className="card section">
+          <h2 className="section-title">Accounts and notifications</h2>
+          <Toggle
+            label="Block private notification targets"
+            hint="Refuse webhook and ntfy deliveries to loopback and private networks (SSRF protection). Turn on if untrusted users can add channels. Cloud metadata addresses are always refused."
+            checked={!!s.notify_block_private_targets}
+            onChange={(v) => set('notify_block_private_targets', v)}
+          />
+          <h3 className="group-title">Quota of new single sign-on users</h3>
+          <p className="muted small">Users created on their first single sign-on login get these limits (0 = unlimited). Admins can change them per user later.</p>
+          <div className="grid-3">
+            {(
+              [
+                ['max_machines', 'Max machines'],
+                ['max_vcpus', 'Max vCPUs (total)'],
+                ['max_ram_mb', 'Max RAM (MB, total)'],
+                ['max_storage_gb', 'Max storage (GB, total)'],
+                ['max_gpus', 'Max devices with GPU'],
+                ['max_ttl_hours', 'Max TTL (hours)'],
+              ] as const
+            ).map(([k, label]) => (
+              <Field key={k} label={label}>
+                <input
+                  type="number"
+                  min={0}
+                  value={(s.new_user_quota ?? emptyQuota())[k]}
+                  onChange={(e) => set('new_user_quota', { ...(s.new_user_quota ?? emptyQuota()), [k]: Math.max(0, Number(e.target.value) || 0) })}
+                />
+              </Field>
+            ))}
+          </div>
+        </section>
+
+        <NotificationChannels global />
       </div>
     </div>
   )

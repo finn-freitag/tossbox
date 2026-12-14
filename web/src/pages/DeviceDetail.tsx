@@ -5,8 +5,10 @@ import { useDevice, usePatchDevice } from '../api/hooks'
 import type { Device } from '../api/types'
 import { Backups } from '../components/Backups'
 import { DeviceActions, Expiry, PasswordReset, PowerSwitch, ServiceRows } from '../components/DeviceParts'
+import { ExtendButtons } from '../components/Extend'
+import { ShareButton, SharedBadge } from '../components/Sharing'
 import { ErrorBox, Field, Loading, Modal, OsIcon, StateBadge, useToast } from '../components/ui'
-import { errorMessage, fmtDate, fmtMB } from '../util'
+import { can, errorMessage, fmtDate, fmtMB } from '../util'
 
 export function DeviceDetailPage() {
   const { id = '' } = useParams()
@@ -31,6 +33,7 @@ export function DeviceDetailPage() {
           </div>
         </div>
         <div className="row gap-sm">
+          <SharedBadge device={d} />
           <StateBadge state={d.state} ready={d.ready} />
           <PowerSwitch device={d} />
         </div>
@@ -88,11 +91,15 @@ export function DeviceDetailPage() {
             <dt>Lifetime</dt>
             <dd>
               <Expiry device={d} />
+              <ExtendButtons device={d} />
             </dd>
             <dt>Created</dt>
             <dd>{fmtDate(d.created_at)}</dd>
           </dl>
-          <EditButton device={d} />
+          <div className="row gap-sm">
+            {can(d, 'manager') && <EditButton device={d} />}
+            <ShareButton device={d} />
+          </div>
         </section>
       </div>
       <Backups device={d} />
@@ -113,7 +120,7 @@ function EditButton({ device }: { device: Device }) {
         id: device.id,
         req: {
           name: name.trim(),
-          ttl_hours: ttl,
+          ...(can(device, 'owner') ? { ttl_hours: ttl } : {}),
           allowlist: allow
             .split(/[\s,]+/)
             .map((s) => s.trim())
@@ -159,9 +166,11 @@ function EditButton({ device }: { device: Device }) {
           <Field label="Display name" hint={`The hostname stays ${device.hostname}.`}>
             <input value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
-          <Field label="Auto-delete after (hours from creation, 0 = never)">
-            <input type="number" min={0} value={ttl} onChange={(e) => setTtl(Math.max(0, Number(e.target.value) || 0))} />
-          </Field>
+          {can(device, 'owner') && (
+            <Field label="Auto-delete after (hours from creation, 0 = never)">
+              <input type="number" min={0} value={ttl} onChange={(e) => setTtl(Math.max(0, Number(e.target.value) || 0))} />
+            </Field>
+          )}
           {device.exposure !== 'none' && (
             <Field label="IP allowlist" hint="CIDRs, one per line. Empty = everyone.">
               <textarea rows={3} value={allow} onChange={(e) => setAllow(e.target.value)} />

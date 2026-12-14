@@ -1,6 +1,11 @@
 import type {
   ApiErrorBody,
   ApiToken,
+  ChannelRequest,
+  DeviceShare,
+  NotificationChannel,
+  NotificationSettings,
+  ShareRole,
   CreateDeviceRequest,
   CreateOptions,
   CreateUserRequest,
@@ -73,6 +78,13 @@ export function downloadUrl(path: string): string {
   return '/api' + path
 }
 
+const channelBase = (global: boolean) => (global ? '/notification-channels' : '/me/notification-channels')
+
+/** Browser navigation that starts single sign-on. */
+export function ssoLoginUrl(redirect = '/'): string {
+  return '/api/auth/oidc/login?redirect=' + encodeURIComponent(redirect)
+}
+
 export const api = {
   info: () => request<Info>('GET', '/info'),
 
@@ -104,6 +116,22 @@ export const api = {
   restoreBackup: (id: string, backupId: string) => request<Device>('POST', `/devices/${id}/backups/${backupId}/restore`),
   setBackupSchedule: (id: string, interval_hours: number, keep: number) =>
     request<Device>('PUT', `/devices/${id}/backup-schedule`, { interval_hours, keep }),
+  extendDevice: (id: string, hours: number) => request<Device>('POST', `/devices/${id}/extend`, { hours }),
+  shares: (id: string) => request<DeviceShare[]>('GET', `/devices/${id}/shares`),
+  shareDevice: (id: string, username: string, role: ShareRole) =>
+    request<DeviceShare[]>('POST', `/devices/${id}/shares`, { username, role }),
+  unshareDevice: (id: string, userId: string) => request<void>('DELETE', `/devices/${id}/shares/${userId}`),
+
+  notificationSettings: () => request<NotificationSettings>('GET', '/me/notification-settings'),
+  putNotificationSettings: (expiry_lead_minutes: number) =>
+    request<NotificationSettings>('PUT', '/me/notification-settings', { expiry_lead_minutes }),
+  channels: (global: boolean) => request<NotificationChannel[]>('GET', channelBase(global)),
+  createChannel: (global: boolean, req: ChannelRequest) => request<NotificationChannel>('POST', channelBase(global), req),
+  patchChannel: (global: boolean, id: string, req: ChannelRequest) =>
+    request<NotificationChannel>('PATCH', `${channelBase(global)}/${id}`, req),
+  deleteChannel: (global: boolean, id: string) => request<void>('DELETE', `${channelBase(global)}/${id}`),
+  testChannel: (global: boolean, id: string) => request<NotificationChannel>('POST', `${channelBase(global)}/${id}/test`),
+
   guacamole: (id: string, service?: string) =>
     request<{ url: string }>('POST', `/devices/${id}/guacamole`, service ? { service } : {}),
 

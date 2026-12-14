@@ -7,6 +7,7 @@ import { qk, useMe, useTokens } from '../api/hooks'
 import type { CreatedToken } from '../api/types'
 import { Confirm, CopyButton, Empty, ErrorBox, Field, Loading, Modal, useToast } from '../components/ui'
 import { Quotas } from '../components/Quotas'
+import { NotificationChannels } from '../components/Notifications'
 import { errorMessage, fmtDate, fmtMB, fmtRelative } from '../util'
 
 export function ProfilePage() {
@@ -19,7 +20,8 @@ export function ProfilePage() {
         <div>
           <h1>Profile</h1>
           <p className="muted">
-            Signed in as <strong>{me.data.username}</strong> ({me.data.role})
+            Signed in as <strong>{me.data.username}</strong> ({me.data.role}){me.data.sso && ' via single sign-on'}
+            {me.data.email && <> · {me.data.email}</>}
           </p>
           <Quotas quota={me.data.quota} usage={me.data.usage} />
           {me.data.measured && me.data.measured.running_devices > 0 && (
@@ -33,8 +35,16 @@ export function ProfilePage() {
       <div className="stack">
         <SshKeys initial={me.data.ssh_keys} />
         <AdbKeys initial={me.data.adb_keys ?? []} />
+        <NotificationChannels global={false} />
         <Tokens />
-        <Password />
+        {me.data.has_password !== false ? (
+          <Password />
+        ) : (
+          <section className="card section">
+            <h2 className="section-title">Password</h2>
+            <p className="muted small">You sign in with single sign-on and have no TossBox password.</p>
+          </section>
+        )}
       </div>
     </div>
   )

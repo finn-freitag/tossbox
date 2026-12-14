@@ -3,7 +3,7 @@ import { AlertTriangle, ArchiveRestore, CalendarClock, Loader2, Plus, Save, Tras
 import { api } from '../api/client'
 import { useBackupAction } from '../api/hooks'
 import type { Device, DeviceBackup } from '../api/types'
-import { errorMessage, fmtDate, fmtMB, fmtRelative } from '../util'
+import { can, errorMessage, fmtDate, fmtMB, fmtRelative } from '../util'
 import { Badge, Confirm, Field, Modal, useToast } from './ui'
 
 const INTERVALS: { hours: number; label: string }[] = [
@@ -51,7 +51,7 @@ export function Backups({ device }: { device: Device }) {
           </button>
         )}
       </div>
-      {!bk.supported && !deleting && (
+      {!bk.supported && !deleting && can(device, 'manager') && (
         <p className="muted small">The {device.driver} driver on this device's node can't create backups.</p>
       )}
 
@@ -137,15 +137,17 @@ function BackupRow({ device, b, restoreBusy }: { device: Device; b: DeviceBackup
             <ArchiveRestore size={14} /> Load backup
           </button>
         )}
-        <button
-          className="btn btn-sm btn-danger-ghost"
-          onClick={() => setAsk('delete')}
-          disabled={restoringThis || del.isPending}
-          aria-label={`Delete backup ${backupTitle(b)}`}
-          title="Delete backup"
-        >
-          <Trash2 size={14} />
-        </button>
+        {can(device, 'manager') && (
+          <button
+            className="btn btn-sm btn-danger-ghost"
+            onClick={() => setAsk('delete')}
+            disabled={restoringThis || del.isPending}
+            aria-label={`Delete backup ${backupTitle(b)}`}
+            title="Delete backup"
+          >
+            <Trash2 size={14} />
+          </button>
+        )}
       </span>
       {ask === 'restore' && (
         <Confirm
@@ -285,6 +287,7 @@ function Schedule({ device }: { device: Device }) {
       <button
         className="btn btn-sm"
         disabled={device.state === 'destroying'}
+        hidden={!can(device, 'manager')}
         onClick={() => {
           setHours(s.interval_hours || 24)
           setKeep(s.keep || 7)

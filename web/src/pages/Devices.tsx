@@ -5,6 +5,8 @@ import { useDevices, useMe } from '../api/hooks'
 import type { Device } from '../api/types'
 import { DeviceActions, Expiry, PowerSwitch, ResourceLine, ServiceRows } from '../components/DeviceParts'
 import { Empty, ErrorBox, Loading, OsIcon, StateBadge } from '../components/ui'
+import { ExtendButtons } from '../components/Extend'
+import { SharedBadge } from '../components/Sharing'
 import { Quotas } from '../components/Quotas'
 
 export function DevicesPage() {
@@ -69,7 +71,7 @@ export function DevicesPage() {
       ) : (
         <div className="device-list">
           {list.map((d) => (
-            <DeviceCard key={d.id} d={d} showOwner={admin && d.owner.id !== me.data?.id} />
+            <DeviceCard key={d.id} d={d} showOwner={(admin || !!d.shared) && d.owner.id !== me.data?.id} />
           ))}
         </div>
       )}
@@ -94,6 +96,7 @@ function DeviceCard({ d, showOwner }: { d: Device; showOwner: boolean }) {
       </header>
       <div className="device-meta">
         <StateBadge state={d.state} ready={d.ready} />
+        <SharedBadge device={d} />
         {d.status_message && <span className="muted small truncate">{d.status_message}</span>}
       </div>
       <div className="device-sub muted small">
@@ -104,7 +107,10 @@ function DeviceCard({ d, showOwner }: { d: Device; showOwner: boolean }) {
       <footer className="device-foot">
         <div className="col gap-xs">
           <ResourceLine device={d} />
-          <Expiry device={d} />
+          <span className="row gap-sm">
+            <Expiry device={d} />
+            <ExtendButtons device={d} compact />
+          </span>
         </div>
         <DeviceActions device={d} compact />
       </footer>

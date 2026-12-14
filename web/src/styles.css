@@ -1419,3 +1419,28 @@ input[type='range'] {
     padding: 8px;
   }
 }
+
+/* ------------------------------------------------------------------ sharing, extend, notifications */
+.extend {
+  display: inline-flex;
+  flex-wrap: wrap;
+}
+.share-add {
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+.share-add .field {
+  flex: 1 1 160px;
+  margin: 0;
+}
+.lead-time {
+  align-items: flex-end;
+  margin-bottom: 12px;
+}
+.lead-time .field {
+  margin: 0;
+  max-width: 360px;
+}
+.center {
+  text-align: center;
+}

@@ -3,14 +3,14 @@ import { Download, ExternalLink, KeyRound, Loader2, Trash2 } from 'lucide-react'
 import { api, downloadUrl } from '../api/client'
 import { useDeleteDevice, useInfo, usePatchDevice, useResetDevicePassword } from '../api/hooks'
 import type { Device, DeviceService } from '../api/types'
-import { errorMessage, fmtMB, fmtCountdown, serviceLabel } from '../util'
+import { can, errorMessage, fmtMB, fmtCountdown, serviceLabel } from '../util'
 import { Confirm, CopyButton, Secret, Switch, useToast } from './ui'
 
 export function PowerSwitch({ device }: { device: Device }) {
   const patch = usePatchDevice()
   const toast = useToast()
   const busy = patch.isPending
-  const disabled = busy || device.state === 'destroying' || device.state === 'destroyed'
+  const disabled = busy || device.state === 'destroying' || device.state === 'destroyed' || !can(device, 'user')
   return (
     <span className="row gap-xs">
       {busy && <Loader2 size={14} className="spin" />}
@@ -48,8 +48,14 @@ function ServiceRow({ s, exposure }: { s: DeviceService; exposure: Device['expos
         {exposure !== 'public' && <small className="muted"> ({exposure === 'none' ? 'internal' : 'tailscale'})</small>}
       </span>
       <span className="service-connect">
-        <code title={s.connect}>{s.connect}</code>
-        <CopyButton value={s.connect} label={`Copy ${s.name} connection`} />
+        {s.connect ? (
+          <>
+            <code title={s.connect}>{s.connect}</code>
+            <CopyButton value={s.connect} label={`Copy ${s.name} connection`} />
+          </>
+        ) : (
+          <span className="muted small">port {s.port} (shared with you as viewer)</span>
+        )}
       </span>
       {s.username && (
         <span className="service-cred">
@@ -130,6 +136,7 @@ export function DeviceActions({ device, onDeleted, compact }: { device: Device; 
   const [guacBusy, setGuacBusy] = useState(false)
   const has = (n: string) => device.services.some((s) => s.name === n)
   const guacService = has('rdp') ? 'rdp' : has('vnc') ? 'vnc' : has('ssh') ? 'ssh' : null
+  const connect = can(device, 'user')
 
   const openGuac = async () => {
     // Open the window synchronously (popup blockers), then point it at the URL.
@@ -151,32 +158,34 @@ export function DeviceActions({ device, onDeleted, compact }: { device: Device; 
 
   return (
     <div className="actions">
-      {info.data?.guacamole_enabled && guacService && (
+      {connect && info.data?.guacamole_enabled && guacService && (
         <button className="btn btn-sm" onClick={openGuac} disabled={guacBusy || device.state !== 'running'} title="Open in Guacamole">
           {guacBusy ? <Loader2 size={14} className="spin" /> : <ExternalLink size={14} />}
           {!compact && ' Guacamole'}
         </button>
       )}
-      {has('rdp') && (
+      {connect && has('rdp') && (
         <a className="btn btn-sm" href={downloadUrl(`/devices/${device.id}/rdp`)} download title="Download .rdp file">
           <Download size={14} /> .rdp
         </a>
       )}
-      {has('ssh') && (
+      {connect && has('ssh') && (
         <a className="btn btn-sm" href={downloadUrl(`/devices/${device.id}/ssh-config`)} download title="Download SSH config snippet">
           <Download size={14} /> ssh config
         </a>
       )}
-      <button
-        className="btn btn-sm btn-danger-ghost"
-        onClick={() => setConfirm(true)}
-        disabled={device.state === 'destroying'}
-        aria-label={`Delete ${device.name}`}
-        title="Delete device"
-      >
-        <Trash2 size={14} />
-        {!compact && ' Delete'}
-      </button>
+      {can(device, 'owner') && (
+        <button
+          className="btn btn-sm btn-danger-ghost"
+          onClick={() => setConfirm(true)}
+          disabled={device.state === 'destroying'}
+          aria-label={`Delete ${device.name}`}
+          title="Delete device"
+        >
+          <Trash2 size={14} />
+          {!compact && ' Delete'}
+        </button>
+      )}
       {confirm && (
         <Confirm
           title="Delete device?"
