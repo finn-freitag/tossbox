@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/finn-freitag/tossbox/internal/catalog"
+	"github.com/finn-freitag/tossbox/internal/config"
 	"github.com/finn-freitag/tossbox/internal/model"
 	"github.com/finn-freitag/tossbox/internal/scheduler"
 	"github.com/finn-freitag/tossbox/internal/store"
@@ -103,5 +104,22 @@ func TestUserTemplateIsSingleArch(t *testing.T) {
 	req.NodeID = "x"
 	if _, err := scheduler.Pick([]scheduler.Node{x86, arm}, req, model.DefaultSettings()); err == nil {
 		t.Fatal("user template scheduled on another arch")
+	}
+}
+
+// ssh-config and the device view's connect strings use the same host.
+func TestConnectHost(t *testing.T) {
+	s := &Service{cfg: &config.Config{GatewayTailscaleAddress: "100.64.0.1"}}
+	for _, c := range []struct{ exposure, want string }{
+		{model.ExposurePublic, "box.tb.example"},
+		{model.ExposureTailscale, "100.64.0.1"},
+		{model.ExposureNone, "10.0.0.5"},
+	} {
+		if got := s.connectHost(&store.Device{Exposure: c.exposure}, "box.tb.example", "10.0.0.5"); got != c.want {
+			t.Errorf("%s: %s, want %s", c.exposure, got, c.want)
+		}
+	}
+	if got := s.connectHost(&store.Device{Exposure: model.ExposureNone}, "box.tb.example", ""); got != "box.tb.example" {
+		t.Errorf("none without node: %s", got)
 	}
 }

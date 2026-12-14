@@ -350,7 +350,7 @@ Needs `user` access (like `ssh-config` and `guacamole`; `reset-password` and the
 → `.rdp` file download (`Content-Type: application/x-rdp`), full address + username.
 
 ### `GET /api/devices/{id}/ssh-config`
-→ `text/plain` OpenSSH config snippet (`Host <hostname>` block).
+→ `text/plain` OpenSSH config snippet (`Host <hostname>` block). `HostName` is the same host as in the services' `connect` strings: the FQDN (public exposure), the gateway's tailscale address (tailscale) or the node's address (none).
 
 ### `POST /api/devices/{id}/reset-password`
 No body. Generates a new random password for the device's user and its SSH/RDP/VNC services → Device (with the new password and `password_reset.pending: true` until the node reports it active). Linux and Windows VMs (libvirt) change it through the QEMU guest agent, containers (lxc) with `chpasswd`; browser devices are restarted (the browser session is lost). `409 conflict` if the device's driver can't do this.

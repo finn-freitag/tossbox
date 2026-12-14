@@ -208,16 +208,11 @@ func (s *Service) viewWith(d *store.Device, nodes map[string]nodeInfo) *DeviceVi
 		}
 	}
 	password, _ := s.box.Decrypt(d.PasswordEnc)
-	// Devices exposed via Tailscale are reached at the gateway's tailscale
-	// address (the public DNS name points at the public IP).
-	host := fqdn
-	if d.Exposure == model.ExposureTailscale && s.cfg.GatewayTailscaleAddress != "" {
-		host = s.cfg.GatewayTailscaleAddress
-	} else if d.Exposure == model.ExposureNone {
-		if n, ok := nodes[d.NodeID]; ok {
-			host = n.address
-		}
+	nodeAddr := ""
+	if n, ok := nodes[d.NodeID]; ok {
+		nodeAddr = n.address
 	}
+	host := s.connectHost(d, fqdn, nodeAddr)
 	for _, svc := range d.Services {
 		sv := ServiceView{Name: svc.Name, Port: svc.PublicPort, InternalPort: svc.InternalPort}
 		if model.CredentialService(d.TemplateFamily, svc.Name) {
@@ -280,6 +275,21 @@ func (s *Service) RDPFile(ctx context.Context, p Principal, id string) (string, 
 	return "", "", model.Errf(model.CodeNotFound, "device has no RDP service")
 }
 
+// connectHost is the host clients connect to: the FQDN for public
+// exposure, the gateway's tailscale address for tailscale exposure (the
+// public DNS name points at the public IP) and the node's address for
+// exposure none (the gateway doesn't route those devices; they are reached
+// on the node's ports directly).
+func (s *Service) connectHost(d *store.Device, fqdn, nodeAddr string) string {
+	switch {
+	case d.Exposure == model.ExposureTailscale && s.cfg.GatewayTailscaleAddress != "":
+		return s.cfg.GatewayTailscaleAddress
+	case d.Exposure == model.ExposureNone && nodeAddr != "":
+		return nodeAddr
+	}
+	return fqdn
+}
+
 // SSHConfig returns an OpenSSH config snippet for the device.
 func (s *Service) SSHConfig(ctx context.Context, p Principal, id string) (string, error) {
 	d, _, err := s.AuthorizeDevice(ctx, p, id, RoleUser)
@@ -290,11 +300,11 @@ func (s *Service) SSHConfig(ctx context.Context, p Principal, id string) (string
 	if svc == nil {
 		return "", model.Errf(model.CodeNotFound, "device has no SSH service")
 	}
-	v := s.view(ctx, d)
-	host := v.FQDN
-	if d.Exposure == model.ExposureTailscale && s.cfg.GatewayTailscaleAddress != "" {
-		host = s.cfg.GatewayTailscaleAddress
+	nodeAddr := ""
+	if n, err := s.store.GetNode(ctx, d.NodeID); err == nil {
+		nodeAddr = n.Address
 	}
+	host := s.connectHost(d, d.Hostname+"."+s.cfg.BaseDomain, nodeAddr)
 	return fmt.Sprintf("Host %s\n    HostName %s\n    Port %d\n    User %s\n", d.Hostname, host, svc.PublicPort, d.Username), nil
 }
 
