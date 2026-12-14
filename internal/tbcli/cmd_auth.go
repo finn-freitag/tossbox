@@ -73,7 +73,7 @@ func cmdLogin(cx *cmdCtx, args []string) error {
 		if !cx.StdinIsTerminal() {
 			return usageErrorf("no terminal: use --token-stdin or --username with --password-stdin")
 		}
-		fmt.Fprintf(cx.Stderr, "Create an API token in the dashboard (%s, profile menu) or leave it empty to log in with username and password.\n", url)
+		fmt.Fprintf(cx.Stderr, "Create an API token in the dashboard (%s, Profile page → API tokens) or leave it empty to log in with username and password.\n", url)
 		if token, err = cx.ReadSecret("API token: "); err != nil {
 			return err
 		}
