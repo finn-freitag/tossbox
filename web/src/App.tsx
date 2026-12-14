@@ -11,6 +11,8 @@ import { DevicesPage } from './pages/Devices'
 import { CreateDevicePage } from './pages/CreateDevice'
 import { DeviceDetailPage } from './pages/DeviceDetail'
 import { ProfilePage } from './pages/Profile'
+import { OffNodeBackupsPage } from './pages/OffNodeBackups'
+import { MyTemplatesPage } from './pages/MyTemplates'
 import { NodesPage } from './pages/admin/Nodes'
 import { UsersPage } from './pages/admin/Users'
 import { TemplatesPage } from './pages/admin/Templates'
@@ -52,6 +54,8 @@ export function App() {
         <Route path="devices/new" element={<CreateDevicePage />} />
         <Route path="devices/:id" element={<DeviceDetailPage />} />
         <Route path="profile" element={<ProfilePage />} />
+        <Route path="backups" element={<OffNodeBackupsPage />} />
+        <Route path="templates" element={<MyTemplatesPage />} />
         {admin && (
           <>
             <Route path="admin/nodes" element={<NodesPage />} />

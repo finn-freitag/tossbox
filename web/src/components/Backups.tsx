@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, ArchiveRestore, CalendarClock, Loader2, Plus, Save, Trash2 } from 'lucide-react'
+import { AlertTriangle, ArchiveRestore, CalendarClock, CloudUpload, Loader2, Plus, RotateCw, Save, Trash2 } from 'lucide-react'
 import { api } from '../api/client'
+import { artifactsApi, fmtBytes, progress } from '../api/artifacts'
+import { CheckRow } from './CheckRow'
 import { useBackupAction } from '../api/hooks'
 import type { Device, DeviceBackup } from '../api/types'
 import { errorMessage, fmtDate, fmtMB, fmtRelative } from '../util'
@@ -96,8 +98,12 @@ function BackupRow({ device, b, restoreBusy }: { device: Device; b: DeviceBackup
   const [ask, setAsk] = useState<'restore' | 'delete' | null>(null)
   const toast = useToast()
   const restore = useBackupAction((id: string) => api.restoreBackup(device.id, id))
-  const del = useBackupAction((id: string) => api.deleteBackup(device.id, id))
+  const [keepExport, setKeepExport] = useState(true)
+  const del = useBackupAction((id: string) => artifactsApi.deleteBackup(device.id, id, keepExport && b.export?.state === 'ready'))
+  const exp = useBackupAction((id: string) => artifactsApi.exportBackup(device.id, id))
   const when = b.captured_at ?? b.created_at
+  const ex = b.export
+  const canExport = device.backups?.export_supported && b.state === 'ready' && (!ex || ex.state === 'failed')
   const restoringThis = restoreBusy && device.backups?.restore.backup_id === b.id
 
   return (
@@ -112,6 +118,7 @@ function BackupRow({ device, b, restoreBusy }: { device: Device; b: DeviceBackup
           {b.state === 'ready' && ` · ${fmtMB(b.size_mb)}`}
         </span>
         {b.state === 'failed' && <span className="small text-error">{b.error || 'Failed'}</span>}
+        {ex?.state === 'failed' && <span className="small text-error">Storing off the node failed: {ex.error || 'unknown error'}</span>}
       </div>
       <span className="backup-state">
         {b.state === 'pending' && (
@@ -125,6 +132,17 @@ function BackupRow({ device, b, restoreBusy }: { device: Device; b: DeviceBackup
           </Badge>
         )}
         {b.state === 'failed' && <Badge tone="error">failed</Badge>}
+        {ex?.state === 'ready' && (
+          <Badge tone="ok">
+            <CloudUpload size={12} /> off-node · {fmtBytes(ex.size_bytes)}
+          </Badge>
+        )}
+        {ex?.state === 'pending' && b.state === 'ready' && (
+          <Badge tone="info">
+            <Loader2 size={12} className="spin" /> {ex.message || 'storing off the node'}
+            {progress(ex.done_bytes, ex.total_bytes)}
+          </Badge>
+        )}
         {restoringThis && (
           <Badge tone="info">
             <Loader2 size={12} className="spin" /> restoring
@@ -135,6 +153,21 @@ function BackupRow({ device, b, restoreBusy }: { device: Device; b: DeviceBackup
         {b.state === 'ready' && device.backups?.supported && (
           <button className="btn btn-sm" onClick={() => setAsk('restore')} disabled={restoreBusy || device.state === 'destroying'}>
             <ArchiveRestore size={14} /> Load backup
+          </button>
+        )}
+        {canExport && (
+          <button
+            className="btn btn-sm"
+            disabled={exp.isPending}
+            title="Store a copy off the node (survives deleting the device)"
+            onClick={() =>
+              exp.mutate(b.id, {
+                onSuccess: () => toast(ex ? 'Retrying' : 'Storing the backup off the node'),
+                onError: (e) => toast(errorMessage(e), 'error'),
+              })
+            }
+          >
+            {ex ? <RotateCw size={14} /> : <CloudUpload size={14} />} {ex ? 'Retry' : 'Store off-node'}
           </button>
         )}
         <button
@@ -181,6 +214,9 @@ function BackupRow({ device, b, restoreBusy }: { device: Device; b: DeviceBackup
           text={
             <>
               “{backupTitle(b)}” from {fmtDate(when)} is deleted from node {device.node?.name ?? '—'}. This can't be undone.
+              {ex?.state === 'ready' && (
+                <CheckRow checked={keepExport} onChange={setKeepExport} label="Keep the off-node copy (under My backups)" />
+              )}
             </>
           }
           onClose={() => setAsk(null)}
@@ -201,6 +237,9 @@ function BackupRow({ device, b, restoreBusy }: { device: Device; b: DeviceBackup
 
 function CreateBackupModal({ device, onClose }: { device: Device; onClose: () => void }) {
   const [name, setName] = useState('')
+  const bk = device.backups!
+  const forced = bk.export_policy === 'forced'
+  const [offNode, setOffNode] = useState(bk.export_policy === 'default' || forced)
   const input = useRef<HTMLInputElement>(null)
   // The dialog focuses its close button when it opens; focus the name field after that.
   useEffect(() => {
@@ -208,7 +247,9 @@ function CreateBackupModal({ device, onClose }: { device: Device; onClose: () =>
     return () => cancelAnimationFrame(t)
   }, [])
   const toast = useToast()
-  const create = useBackupAction((n: string) => api.createBackup(device.id, n))
+  const create = useBackupAction((n: string) =>
+    bk.export_supported ? artifactsApi.createBackup(device.id, n, offNode || forced) : api.createBackup(device.id, n),
+  )
   const submit = () =>
     create.mutate(name.trim(), {
       onSuccess: () => {
@@ -241,6 +282,15 @@ function CreateBackupModal({ device, onClose }: { device: Device; onClose: () =>
           onKeyDown={(e) => e.key === 'Enter' && submit()}
         />
       </Field>
+      {bk.export_supported && (
+        <CheckRow
+          checked={offNode || forced}
+          onChange={setOffNode}
+          disabled={forced}
+          label="Also store it off the node"
+          hint={forced ? 'Required by the administrator.' : 'A copy in the dashboard storage survives deleting the device and can be downloaded or restored as a new device.'}
+        />
+      )}
       <p className="muted small">
         The node saves the device's disk{device.state === 'running' ? '; the device is paused while that happens (usually seconds to a few minutes)' : ''}.
         You can load the backup later to reset the device to this state.
@@ -255,8 +305,13 @@ function Schedule({ device }: { device: Device }) {
   const [open, setOpen] = useState(false)
   const [hours, setHours] = useState(s.interval_hours || 24)
   const [keep, setKeep] = useState(s.keep || 7)
+  const bk = device.backups!
+  const forced = bk.export_policy === 'forced'
+  const [offNode, setOffNode] = useState(s.interval_hours ? !!s.export : bk.export_policy !== 'optional')
   const toast = useToast()
-  const save = useBackupAction((req: { h: number; k: number }) => api.setBackupSchedule(device.id, req.h, req.k))
+  const save = useBackupAction((req: { h: number; k: number }) =>
+    bk.export_supported ? artifactsApi.setBackupSchedule(device.id, req.h, req.k, offNode || forced) : api.setBackupSchedule(device.id, req.h, req.k),
+  )
   if (!supported && s.interval_hours === 0) return null
   const submit = () =>
     save.mutate(
@@ -276,6 +331,7 @@ function Schedule({ device }: { device: Device }) {
         {s.interval_hours ? (
           <>
             Automatic: <strong>{intervalLabel(s.interval_hours).toLowerCase()}</strong>, keeping the newest {s.keep}
+            {s.export && ', also off the node'}
             {s.next_at && <span className="muted"> · next {fmtRelative(s.next_at)}</span>}
           </>
         ) : (
@@ -322,6 +378,15 @@ function Schedule({ device }: { device: Device }) {
             <Field label="Keep the newest" hint="Older scheduled backups are deleted automatically. Manual backups are never deleted by the schedule.">
               <input type="number" min={1} max={30} value={keep} onChange={(e) => setKeep(Math.min(30, Math.max(1, Number(e.target.value) || 1)))} />
             </Field>
+          )}
+          {hours > 0 && bk.export_supported && (
+            <CheckRow
+              checked={offNode || forced}
+              onChange={setOffNode}
+              disabled={forced}
+              label="Also store them off the node"
+              hint={forced ? 'Required by the administrator.' : 'Off-node copies rotate like the local ones.'}
+            />
           )}
           {hours > 0 && s.interval_hours !== hours && <p className="muted small">The first automatic backup is made {firstIn(hours)}.</p>}
         </Modal>

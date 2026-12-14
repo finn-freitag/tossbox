@@ -4,6 +4,7 @@ import { ArrowLeft, Pencil } from 'lucide-react'
 import { useDevice, usePatchDevice } from '../api/hooks'
 import type { Device } from '../api/types'
 import { Backups } from '../components/Backups'
+import { MoveBanner, MoveButton, ResizeButton, ResizeState, SaveAsTemplateButton } from '../components/DeviceExtras'
 import { DeviceActions, Expiry, PasswordReset, PowerSwitch, ServiceRows } from '../components/DeviceParts'
 import { ErrorBox, Field, Loading, Modal, OsIcon, StateBadge, useToast } from '../components/ui'
 import { errorMessage, fmtDate, fmtMB } from '../util'
@@ -36,6 +37,7 @@ export function DeviceDetailPage() {
         </div>
       </div>
       {d.status_message && <p className="muted">{d.status_message}</p>}
+      <MoveBanner device={d} />
 
       <div className="detail-grid">
         <section className="card section">
@@ -60,6 +62,7 @@ export function DeviceDetailPage() {
             <dd>
               {d.resources.vcpus} vCPU{d.resources.cpu_cap_percent ? ` (cap ${d.resources.cpu_cap_percent}% of node)` : ''}, {fmtMB(d.resources.ram_mb)} RAM,{' '}
               {d.resources.storage_gb} GB disk{d.gpu ? ', GPU' : ''}
+              <ResizeState device={d} />
             </dd>
             {d.usage && (d.state === 'running' || d.usage.storage_used_mb > 0) && (
               <>
@@ -92,7 +95,12 @@ export function DeviceDetailPage() {
             <dt>Created</dt>
             <dd>{fmtDate(d.created_at)}</dd>
           </dl>
-          <EditButton device={d} />
+          <div className="row gap-xs wrap">
+            <EditButton device={d} />
+            <ResizeButton device={d} />
+            <SaveAsTemplateButton device={d} />
+            <MoveButton device={d} />
+          </div>
         </section>
       </div>
       <Backups device={d} />

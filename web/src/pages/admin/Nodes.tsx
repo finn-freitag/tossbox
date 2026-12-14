@@ -5,6 +5,7 @@ import { KeyRound, Pencil, Plus, Server, Trash2 } from 'lucide-react'
 import { api } from '../../api/client'
 import { qk, useNodes } from '../../api/hooks'
 import type { Node, NodeEnrollment } from '../../api/types'
+import { NodeDrainControls } from '../../components/NodeDrain'
 import { Badge, Confirm, CopyButton, Empty, ErrorBox, Field, Loading, Meter, Modal, useToast } from '../../components/ui'
 import { errorMessage, fmtGB, fmtMB, fmtRelative } from '../../util'
 
@@ -67,6 +68,7 @@ function NodeCard({ n, onToken }: { n: Node; onToken: (e: NodeEnrollment) => voi
         <div>
           <h2 className="node-name">
             {n.name} <Badge tone={statusTone(n.status)}>{n.status}</Badge>
+            {n.draining && <Badge tone="warn">draining</Badge>}
           </h2>
           <span className="muted small">
             {n.address}
@@ -75,7 +77,8 @@ function NodeCard({ n, onToken }: { n: Node; onToken: (e: NodeEnrollment) => voi
             {n.status !== 'pending' && ` · seen ${fmtRelative(n.last_seen)}`}
           </span>
         </div>
-        <div className="row gap-xs">
+        <div className="row gap-xs wrap">
+          <NodeDrainControls n={n} />
           <button className="btn btn-sm" onClick={() => setEditing(true)}>
             <Pencil size={14} /> Edit
           </button>

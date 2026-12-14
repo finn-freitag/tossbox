@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link, useNavigate, useSearchParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowLeft, Loader2 } from 'lucide-react'
 import { api } from '../api/client'
@@ -126,6 +126,15 @@ function CreateForm({ opts }: { opts: CreateOptions }) {
     setNetworkPolicy('internet')
     setGpu(t.gpu === 'required' || t.gpu === 'recommended')
   }
+
+  // ?template=<id> (e.g. from My templates) preselects a template once.
+  const [params] = useSearchParams()
+  useEffect(() => {
+    const want = params.get('template')
+    const t = want ? opts.templates.find((x) => x.id === want) : undefined
+    if (t && !templateId) selectTemplate(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params, opts.templates])
 
   // Reset services whenever the available set changes (template / driver switch).
   useEffect(() => {

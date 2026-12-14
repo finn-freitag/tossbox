@@ -158,6 +158,9 @@ code {
 .text-warn {
   color: var(--warn);
 }
+.block {
+  display: block;
+}
 .text-error {
   color: var(--error);
 }

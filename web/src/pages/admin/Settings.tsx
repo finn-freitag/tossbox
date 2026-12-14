@@ -112,6 +112,16 @@ function SettingsForm({ initial }: { initial: Settings }) {
           </Field>
           <Toggle label="API-created devices require a TTL" hint="Devices created with an API token must set ttl_hours." checked={s.api_requires_ttl} onChange={(v) => set('api_requires_ttl', v)} />
           <Toggle label="Allow public VNC" hint="VNC is unencrypted. When off, VNC can only be exposed via Tailscale or internally." checked={s.public_vnc_allowed} onChange={(v) => set('public_vnc_allowed', v)} />
+          <Field label="Off-node backups" hint="Store backups in the dashboard's artifact storage as well, so they survive deleting the device or node.">
+            <select value={s.backup_export ?? 'optional'} onChange={(e) => set('backup_export', e.target.value as Settings['backup_export'])}>
+              <option value="optional">Optional (users choose, off by default)</option>
+              <option value="default">Default (on unless users turn it off)</option>
+              <option value="forced">Forced (always)</option>
+            </select>
+          </Field>
+          <Field label="Keep off-node backups of deleted devices (days)" hint="0 = until the user deletes them.">
+            <input type="number" min={0} max={3650} value={s.orphan_backup_retention_days ?? 0} onChange={(e) => set('orphan_backup_retention_days', Math.max(0, Number(e.target.value) || 0))} />
+          </Field>
           <Toggle label="Allow public ADB" hint="adb has no authentication and gives a root shell on Android devices. When off, ADB can only be exposed via Tailscale or internally." checked={s.public_adb_allowed} onChange={(v) => set('public_adb_allowed', v)} />
         </section>
       </div>

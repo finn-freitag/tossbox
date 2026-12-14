@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { ReactNode } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { Boxes, LayoutTemplate, LogOut, Menu, Monitor, Moon, Server, Settings, Sun, SunMoon, User as UserIcon, Users, X } from 'lucide-react'
+import { Archive, Boxes, LayoutTemplate, LogOut, Menu, Monitor, Moon, Server, Settings, Sun, SunMoon, User as UserIcon, Users, X } from 'lucide-react'
 import { api, MOCK } from '../api/client'
 import { qk, useInfo } from '../api/hooks'
 import type { User } from '../api/types'
@@ -51,6 +51,8 @@ export function Layout({ user }: { user: User }) {
         </div>
         <nav className="nav" aria-label="Main">
           {link('/', <Monitor size={18} />, 'Devices', true)}
+          {link('/backups', <Archive size={18} />, 'My backups')}
+          {link('/templates', <LayoutTemplate size={18} />, 'My templates')}
           {link('/profile', <UserIcon size={18} />, 'Profile')}
           {user.role === 'admin' && (
             <>

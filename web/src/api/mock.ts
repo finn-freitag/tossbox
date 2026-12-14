@@ -479,6 +479,14 @@ export async function mockRequest<T>(method: string, fullPath: string, body?: un
       return undefined as T
     }
   }
+  // Off-node backups, personal templates and moves: empty in the mock.
+  if (path === '/backups' && method === 'GET') return r([])
+  if (path === '/user-templates' && method === 'GET') return r([])
+  if (path === '/moves' && method === 'GET') return r([])
+  if ((m = path.match(/^\/nodes\/([^/]+)\/drain$/)) && method === 'GET') {
+    const n = nodes.find((x) => x.id === m![1]) ?? notFound()
+    return r({ node: n, moves: [], unmovable: [] })
+  }
   if (path === '/nodes' && method === 'GET') {
     recomputeUsage()
     return r(nodes)

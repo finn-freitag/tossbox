@@ -1,4 +1,5 @@
 // Types mirroring tossbox/docs/API.md (the contract). Keep in sync.
+import type { BackupExport, BackupExportPolicy, DeviceMove, DeviceResize, ResizeCapabilities } from './artifacts'
 
 export type Role = 'admin' | 'user'
 export type Family = 'linux' | 'windows' | 'android' | 'macos' | 'ios' | 'chromeos' | 'browser'
@@ -43,6 +44,8 @@ export interface Quota {
   allowed_license_pools: string[]
   allowed_exposures: Exposure[]
   max_ttl_hours: number
+  /** Off-node backups and personal templates, GB (0 = unlimited). */
+  max_artifact_storage_gb?: number
 }
 
 export interface Usage {
@@ -195,6 +198,12 @@ export interface Device {
   password_reset?: { supported: boolean; pending: boolean; error?: string }
   /** Backups stored on the device's node, the schedule and the last restore. */
   backups?: DeviceBackups
+  /** Applied vs. requested resources and what the driver can change. */
+  resize?: DeviceResize
+  /** Running move to another node. */
+  move?: DeviceMove | null
+  /** "Save as template" is possible. */
+  image_capture?: boolean
 }
 
 export type BackupState = 'pending' | 'creating' | 'ready' | 'failed'
@@ -213,13 +222,19 @@ export interface DeviceBackup {
   created_at: string
   /** When the device state was captured (once the node made it). */
   captured_at: string | null
+  /** Off-node copy (null = only on the node). */
+  export?: BackupExport | null
 }
 
 export interface DeviceBackups {
   supported: boolean
+  /** Backups can also be stored off the node. */
+  export_supported?: boolean
+  /** The admin setting for off-node backups. */
+  export_policy?: BackupExportPolicy
   /** Oldest first. */
   items: DeviceBackup[]
-  schedule: { interval_hours: number; keep: number; next_at: string | null }
+  schedule: { interval_hours: number; keep: number; next_at: string | null; export?: boolean }
   restore: { pending: boolean; backup_id?: string; error?: string }
 }
 
@@ -259,6 +274,10 @@ export interface DriverCapabilities {
   healthy: boolean
   message: string
   physical_devices: { serial: string; family: string; model: string; available: boolean }[]
+  backups?: boolean
+  backup_artifacts?: boolean
+  image_capture?: boolean
+  resize?: ResizeCapabilities
 }
 
 export interface NodeCapabilities {
@@ -277,6 +296,8 @@ export interface Node {
   name: string
   address: string
   status: NodeStatus
+  /** No new devices are placed on the node. */
+  draining?: boolean
   agent_version: string
   last_seen: string | null
   enrolled: boolean
@@ -312,6 +333,10 @@ export interface Settings {
   api_requires_ttl: boolean
   public_vnc_allowed: boolean
   public_adb_allowed: boolean
+  /** Store backups off the node: optional, default (on unless turned off) or forced. */
+  backup_export?: BackupExportPolicy
+  /** Off-node backups of deleted devices are deleted after this many days (0 = keep). */
+  orphan_backup_retention_days?: number
 }
 
 export interface CreateUserRequest {

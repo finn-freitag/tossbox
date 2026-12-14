@@ -184,6 +184,9 @@ function UserEditor({ user, onClose }: { user: User | null; onClose: () => void 
           <Field label="Max TTL (hours)" hint="0 = devices may live forever">
             <input type="number" min={0} value={quota.max_ttl_hours} onChange={num('max_ttl_hours')} />
           </Field>
+          <Field label="Off-node storage (GB)" hint="Off-node backups and personal templates. 0 = unlimited.">
+            <input type="number" min={0} value={quota.max_artifact_storage_gb ?? 0} onChange={num('max_artifact_storage_gb')} />
+          </Field>
         </div>
 
         <h3 className="group-title">Access</h3>
