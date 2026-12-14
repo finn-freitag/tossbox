@@ -5,3 +5,6 @@
 internal/webui/dist/*
 !internal/webui/dist/.gitkeep
 web/node_modules/
+/tb
+/tb.exe
+/dist/

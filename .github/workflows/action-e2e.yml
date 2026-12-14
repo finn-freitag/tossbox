@@ -1,0 +1,30 @@
+# Manual end-to-end test of the GitHub Action against a real dashboard.
+# Needs the repository secrets TOSSBOX_URL and TOSSBOX_TOKEN.
+name: action-e2e
+on:
+  workflow_dispatch:
+    inputs:
+      template:
+        description: Template to create
+        default: lxc-debian-13
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - id: box
+        uses: ./action
+        with:
+          url: ${{ secrets.TOSSBOX_URL }}
+          token: ${{ secrets.TOSSBOX_TOKEN }}
+          template: ${{ inputs.template }}
+          ttl: 1h
+          tb-version: source
+      - name: Run a command on the device
+        run: |
+          echo "device ${{ steps.box.outputs.name }} at ${{ steps.box.outputs.host }}:${{ steps.box.outputs.ssh-port }}"
+          sudo apt-get install -y sshpass
+          tb ssh -- uname -a

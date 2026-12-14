@@ -234,6 +234,30 @@ Logins are matched by issuer and subject. A first login is linked to an existing
 
 See [docs/API.md](docs/API.md). Automation uses `Authorization: Bearer tbt_…`. Devices created with an API token need a `ttl_hours` (configurable).
 
+## Command line and CI
+
+`tb` is the command-line client for the API ([docs/CLI.md](docs/CLI.md)); binaries for Linux, macOS and Windows are on the releases page.
+
+```bash
+tb login https://servers.example.com
+tb create debian-13 --ttl 4h && tb ssh      # waits until the device is ready
+tb ssh -- make test                          # remote command, exit code passed through
+tb rm --yes
+```
+
+In CI, set `TOSSBOX_URL` and `TOSSBOX_TOKEN` instead of `tb login`; `--json`, `--format` and documented exit codes make it scriptable. For GitHub Actions there is an action that creates a device for the job and deletes it afterwards ([action/README.md](action/README.md)):
+
+```yaml
+- id: box
+  uses: finn-freitag/tossbox/action@v1.0.0
+  with:
+    url: https://servers.example.com
+    token: ${{ secrets.TOSSBOX_TOKEN }}
+    template: debian-13
+    ttl: 2h
+- run: tb ssh -- uname -a   # with sshpass on the runner or an SSH key, see action/README.md
+```
+
 ## Development
 
 ```bash
@@ -249,6 +273,7 @@ Layout:
 
 ```
 cmd/tossbox          main
+cmd/tb               command-line client (internal/tbcli)
 internal/api         REST handlers, auth, SSE
 internal/core        application service (devices, nodes, users, templates, gRPC hooks)
 internal/scheduler   quota, capacity and node selection (pure)
@@ -261,6 +286,7 @@ internal/guac        Guacamole JSON auth
 internal/secrets     encryption, passwords, tokens
 internal/webui       embedded UI (built from web/)
 web/                 React UI
+action/              GitHub Action (creates and deletes a device per job)
 ```
 
 ## License

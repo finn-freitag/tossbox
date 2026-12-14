@@ -1,0 +1,105 @@
+name: Tossbox device
+description: Create a throwaway Tossbox device (VM, container, Windows box, phone, ...) for this job and delete it afterwards.
+author: finn-freitag
+branding:
+  icon: box
+  color: blue
+
+inputs:
+  url:
+    description: Dashboard URL, e.g. https://servers.example.com
+    required: true
+  token:
+    description: Tossbox API token (tbt_...); store it as a secret
+    required: true
+  template:
+    description: Template ID (see `tb templates`), e.g. debian-13
+    required: true
+  name:
+    description: Device name (the hostname is derived from it). Default <template>-<random>
+    required: false
+    default: ""
+  ttl:
+    description: Lifetime, e.g. 1h, 90m, 2d. A safety net in case the cleanup doesn't run
+    required: false
+    default: 2h
+  vcpus:
+    description: Virtual CPUs (default from the template)
+    required: false
+    default: ""
+  ram:
+    description: RAM, e.g. 4G or 512M (default from the template)
+    required: false
+    default: ""
+  disk:
+    description: Disk size, e.g. 40G (default from the template)
+    required: false
+    default: ""
+  node:
+    description: Node name or ID (default chosen by the scheduler)
+    required: false
+    default: ""
+  network:
+    description: Network policy, internet or offline
+    required: false
+    default: ""
+  services:
+    description: Comma-separated services to expose (ssh,rdp,vnc,adb,http,https); default from the template
+    required: false
+    default: ""
+  params:
+    description: Template parameters, one key=value per line
+    required: false
+    default: ""
+  wait:
+    description: Wait until the device is ready
+    required: false
+    default: "true"
+  timeout:
+    description: Maximum time to wait, e.g. 20m
+    required: false
+    default: 20m
+  cleanup:
+    description: Delete the device when the job ends (also on failure or cancellation)
+    required: false
+    default: "true"
+  export-env:
+    description: Export TOSSBOX_URL, TOSSBOX_TOKEN and TOSSBOX_CONFIG so later steps can run `tb ssh`, `tb show`, ... without arguments
+    required: false
+    default: "true"
+  tb-version:
+    description: tb release to download (e.g. v1.4.0), "latest", or "source" to build from the action's source with Go. Default the action's own tag, else latest
+    required: false
+    default: ""
+  tb-path:
+    description: Use this tb binary instead of downloading one
+    required: false
+    default: ""
+
+outputs:
+  device-id:
+    description: Device ID
+  name:
+    description: Device name
+  hostname:
+    description: Device hostname (the DNS label)
+  host:
+    description: Host to connect to (FQDN, or the gateway/node address for tailscale/none exposure)
+  ssh-port:
+    description: Public SSH port (empty if the device has no SSH service)
+  ssh-command:
+    description: Ready-made ssh command line
+  user:
+    description: Login user of the device
+  password:
+    description: Device password (masked in logs)
+  device-json:
+    description: The full device object as JSON (contains the password)
+  tb-path:
+    description: Path of the tb binary
+
+runs:
+  using: node24
+  main: main.js
+  post: post.js
+  post-if: always()
