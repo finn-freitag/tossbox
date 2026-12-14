@@ -189,6 +189,7 @@ func (s *Service) viewWith(d *store.Device, nodes map[string]nodeInfo) *DeviceVi
 		v.PasswordReset.Supported = !d.Deleting && hasCredentials(d) && driverResets(n.caps, d.Driver)
 		di := driverInfo(n.caps, d.Driver)
 		v.Backups = backupsView(d, di.Backups, di.BackupArtifacts && s.blobs != nil)
+		v.Backups.ExportPolicy = s.cachedSettings().BackupExport
 		v.Resize = resizeView(d, di.Resize)
 		v.ImageCapture = di.ImageCapture && s.blobs != nil && !d.Deleting
 		v.Node = &Ref{ID: d.NodeID, Name: n.name}
@@ -447,4 +448,20 @@ func snapshot(n *store.Node, devs []scheduler.DeviceLoad, online bool) scheduler
 		sn.LicensePools[p.Name] += p.Total
 	}
 	return sn
+}
+
+// cachedSettings returns the settings, re-read at most every 5 s (views).
+func (s *Service) cachedSettings() model.Settings {
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	if time.Since(s.settingsAt) > 5*time.Second {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if st, err := s.store.GetSettings(ctx); err == nil {
+			s.settings, s.settingsAt = st, time.Now()
+		} else if s.settingsAt.IsZero() {
+			return model.DefaultSettings()
+		}
+	}
+	return s.settings
 }

@@ -69,6 +69,10 @@ type Service struct {
 	reissued map[string]time.Time
 	// moveMu serializes the device move state machine.
 	moveMu sync.Mutex
+	// settings cache for views
+	settingsMu sync.Mutex
+	settings   model.Settings
+	settingsAt time.Time
 }
 
 // Deps are the service dependencies.

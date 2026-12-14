@@ -437,6 +437,9 @@ func (s *Service) UpdateSettings(ctx context.Context, p Principal, st model.Sett
 	if err := s.store.PutSettings(ctx, st); err != nil {
 		return st, err
 	}
+	s.settingsMu.Lock()
+	s.settingsAt = time.Time{} // views re-read the settings
+	s.settingsMu.Unlock()
 	s.store.Audit(ctx, p.User.ID, "settings.update", "", st)
 	return st, nil
 }
