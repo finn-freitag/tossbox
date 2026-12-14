@@ -146,6 +146,22 @@ All configuration uses environment variables (see [.env.example](.env.example)).
 | `TOSSBOX_ARTIFACTS_RESTIC_PASSWORD` (`_PASSWORD_FILE`) | | Repository password |
 | `TOSSBOX_ARTIFACTS_RESTIC_BINARY` | `restic` | Path of the restic binary |
 | `TOSSBOX_LOG_LEVEL` / `_FORMAT` | `info` / `text` | `debug`…`error` / `text`, `json` |
+| `TOSSBOX_SMTP_HOST` / `_PORT` | – / `587` (`465` with `tls`) | Mail server for email notifications (empty = email channels off) |
+| `TOSSBOX_SMTP_USERNAME` / `_PASSWORD` | | SMTP login (optional) |
+| `TOSSBOX_SMTP_FROM` | | Sender, e.g. `TossBox <tossbox@example.com>` (required with a host) |
+| `TOSSBOX_SMTP_TLS` | `starttls` | `starttls` (required), `tls` (implicit TLS) or `none` (local relays only) |
+| `TOSSBOX_OIDC_ISSUER` | | OpenID Connect issuer URL, exactly as the provider reports it (enables single sign-on) |
+| `TOSSBOX_OIDC_CLIENT_ID` / `_CLIENT_SECRET` | | OIDC client credentials |
+| `TOSSBOX_OIDC_SCOPES` | `openid,profile,email` | Requested scopes (add `groups` for group checks) |
+| `TOSSBOX_OIDC_BUTTON_LABEL` | `Sign in with SSO` | Login button text |
+| `TOSSBOX_OIDC_REDIRECT_URL` | `<public URL>/api/auth/oidc/callback` | Redirect URI registered at the provider |
+| `TOSSBOX_OIDC_USERNAME_CLAIM` | `preferred_username` | Claim new usernames are taken from |
+| `TOSSBOX_OIDC_GROUPS_CLAIM` | `groups` | Claim with the user's groups |
+| `TOSSBOX_OIDC_ALLOWED_GROUPS` | | Only members of these groups (comma separated) may log in |
+| `TOSSBOX_OIDC_ADMIN_GROUPS` | | Members become admins, everybody else users, on every login |
+| `TOSSBOX_OIDC_AUTO_CREATE` | `true` | Create unknown users on first login (quota: Settings → new user quota) |
+| `TOSSBOX_OIDC_LINK_BY_EMAIL` | `true` | Link a first login to the local user with the same **verified** email |
+| `TOSSBOX_PASSWORD_LOGIN` | `true` | `false` = only single sign-on (API tokens still work) |
 
 Runtime settings such as overcommit, default services, password length, default TTL, public VNC and the off-node backup policy are edited by admins in the UI (**Settings**) and stored in the database.
 
@@ -161,6 +177,58 @@ Runtime settings such as overcommit, default services, password length, default 
 - The gateway rate-limits new connections per source IP on device ports. Devices can have an IP allowlist.
 - Artifact transfers need the node's client certificate and a token from the device spec that is bound to that node, artifact and direction and expires (24 h by default). Tokens are HMACs the dashboard can recompute; only their hash is stored and compared in constant time. Tokens of a device are revoked when it is deleted. Uploads are size- and quota-limited and only stored after their sha256 and size were verified. Off-node backups contain the device's disks unencrypted (as on the node), so protect the artifact storage like the nodes (or use the restic backend).
 - API tokens (`tbt_…`) and sessions are stored as hashes. Cookie-authenticated writes require the `X-Tossbox-CSRF: 1` header.
+
+## Sharing, notifications and extending
+
+- **Sharing:** on a device page, **Share** gives other users access by username: `viewer` (status only), `user` (credentials, console, power) or `manager` (also extend, rename, allowlist, backups, password reset). Only the owner and admins delete, share or set the TTL. Shared devices count against the owner's quota.
+- **Notifications:** under **Profile → Notifications** users add webhook, ntfy or email channels and pick events (device expires soon, ready, expired, deleted, failed, backup created/failed). Admins can add global channels (also node offline/online) under **Settings**. Email needs `TOSSBOX_SMTP_*`; links need `TOSSBOX_PUBLIC_URL`.
+- **Extend:** devices with a TTL have an **Extend** button (+1 h, +4 h, custom) within the owner's maximum TTL. Expiry notifications carry a signed one-click link (ntfy "Extend 1h" button; in emails it opens a confirmation page). Each link works once, for one device, until it expires.
+- **Webhook security:** webhook and ntfy URLs must be http(s); link-local addresses (cloud metadata) are always refused, and **Settings → Block private notification targets** also refuses loopback and private networks (checked at connect time, redirects are not followed). Turn it on if untrusted users can create channels and the dashboard can reach internal services.
+
+## Single sign-on (OIDC)
+
+Register TossBox as a confidential OpenID Connect client (authorization code flow; TossBox uses PKCE, `state` and `nonce`) with the redirect URI `https://dashboard.example.com/api/auth/oidc/callback`, then set `TOSSBOX_PUBLIC_URL` and:
+
+```bash
+# Authentik: Applications -> Providers -> OAuth2/OpenID Provider (confidential client).
+# The issuer is the provider's "OpenID Configuration Issuer" (ends with a slash).
+TOSSBOX_OIDC_ISSUER=https://auth.example.com/application/o/tossbox/
+TOSSBOX_OIDC_CLIENT_ID=...
+TOSSBOX_OIDC_CLIENT_SECRET=...
+TOSSBOX_OIDC_BUTTON_LABEL=Sign in with Authentik
+TOSSBOX_OIDC_ADMIN_GROUPS=tossbox-admins   # Authentik sends groups with the profile scope
+```
+
+```yaml
+# Authelia (configuration.yml), then TOSSBOX_OIDC_ISSUER=https://auth.example.com
+identity_providers:
+  oidc:
+    clients:
+      - client_id: tossbox
+        client_name: TossBox
+        client_secret: '$pbkdf2-sha512$...'   # authelia crypto hash generate
+        authorization_policy: two_factor
+        require_pkce: true
+        pkce_challenge_method: S256
+        redirect_uris: ['https://dashboard.example.com/api/auth/oidc/callback']
+        scopes: [openid, profile, email, groups]
+        token_endpoint_auth_method: client_secret_basic
+```
+```bash
+TOSSBOX_OIDC_SCOPES=openid,profile,email,groups   # Authelia returns these claims via userinfo, which TossBox reads
+TOSSBOX_OIDC_ALLOWED_GROUPS=tossbox
+```
+
+```bash
+# Pocket ID: OIDC Clients -> Add (callback URL as above, PKCE on).
+TOSSBOX_OIDC_ISSUER=https://id.example.com
+TOSSBOX_OIDC_CLIENT_ID=...
+TOSSBOX_OIDC_CLIENT_SECRET=...
+TOSSBOX_OIDC_SCOPES=openid,profile,email,groups
+TOSSBOX_OIDC_BUTTON_LABEL=Sign in with Pocket ID
+```
+
+Logins are matched by issuer and subject. A first login is linked to an existing local user only through an email address the provider marks as verified (admins set user emails in **Users**); otherwise a new user is created (`TOSSBOX_OIDC_AUTO_CREATE`) with the quota from **Settings → New user quota**. With `TOSSBOX_PASSWORD_LOGIN=false` the password form disappears; to recover from a broken provider set it back to `true` and restart.
 
 ## API
 

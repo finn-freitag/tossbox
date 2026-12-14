@@ -2,6 +2,8 @@
 import { ApiError } from './client'
 import type {
   ApiToken,
+  NotificationChannel,
+  ShareRole,
   CreateDeviceRequest,
   Device,
   DeviceBackup,
@@ -203,6 +205,10 @@ function makeDevice(req: CreateDeviceRequest): Device {
     services,
     license: req.license ?? { mode: 'none' },
     ttl_hours: ttl,
+    access: 'owner',
+    shared: false,
+    shares: [],
+    max_ttl_hours: me.quota.max_ttl_hours,
     expires_at: ttl ? new Date(Date.now() + ttl * 3600_000).toISOString() : null,
     created_at: now(),
     updated_at: now(),
@@ -298,6 +304,15 @@ function recomputeUsage() {
   }
 }
 
+const notifySettings = {
+  expiry_lead_minutes: 60,
+  events: ['device.expiring', 'device.ready', 'device.expired', 'device.deleted', 'device.failed', 'backup.created', 'backup.failed', 'backup.export_failed', 'template.ready', 'template.failed', 'device.moved', 'device.move_failed', 'node.offline', 'node.online'],
+  email_available: true,
+  links_available: true,
+}
+const myChannels: NotificationChannel[] = []
+const globalChannels: NotificationChannel[] = []
+
 export async function mockRequest<T>(method: string, fullPath: string, body?: unknown): Promise<T> {
   await delay()
   const path = fullPath.split('?')[0]
@@ -308,7 +323,49 @@ export async function mockRequest<T>(method: string, fullPath: string, body?: un
   }
   let m: RegExpMatchArray | null
 
-  if (path === '/info') return r({ version: '0.1.0-mock', base_domain: BASE, guacamole_enabled: true, setup_required: false })
+  if (path === '/info')
+    return r({
+      version: '0.1.0-mock',
+      base_domain: BASE,
+      guacamole_enabled: true,
+      setup_required: false,
+      password_login: true,
+      oidc: { enabled: true, button_label: 'Sign in with SSO (mock)' },
+    })
+  if (path === '/me/notification-settings') {
+    if (method === 'PUT') notifySettings.expiry_lead_minutes = Number(b.expiry_lead_minutes)
+    return r(notifySettings)
+  }
+  if ((m = path.match(/^(\/me)?\/notification-channels(?:\/([^/]+))?(\/test)?$/))) {
+    const global = !m[1]
+    const list = global ? globalChannels : myChannels
+    if (!m[2]) {
+      if (method === 'GET') return r(list)
+      const c: NotificationChannel = {
+        id: uid(), name: String(b.name), type: b.type as NotificationChannel['type'], global, config: (b.config ?? {}) as Record<string, string>,
+        has_secret: !!b.secret, events: (b.events as string[]) ?? notifySettings.events, enabled: true, created_at: now(), last_sent_at: null, last_error: '',
+      }
+      list.push(c)
+      return r(c)
+    }
+    const i = list.findIndex((x) => x.id === m![2])
+    if (i < 0) notFound()
+    if (m[3]) {
+      list[i].last_sent_at = now()
+      return r(list[i])
+    }
+    if (method === 'DELETE') {
+      list.splice(i, 1)
+      return undefined as T
+    }
+    const c = list[i]
+    if (b.name !== undefined) c.name = String(b.name)
+    if (b.config) c.config = b.config as Record<string, string>
+    if (b.events) c.events = b.events as string[]
+    if (b.enabled !== undefined) c.enabled = !!b.enabled
+    if (b.secret !== undefined) c.has_secret = !!b.secret
+    return r(c)
+  }
   if (path === '/auth/login') return r(me)
   if (path === '/auth/logout') return undefined as T
   if (path === '/auth/me') return r(me)
@@ -432,6 +489,28 @@ export async function mockRequest<T>(method: string, fullPath: string, body?: un
       ? { interval_hours: h, keep: req.keep || 7, next_at: new Date(Date.now() + h * 3600_000).toISOString() }
       : { interval_hours: 0, keep: 0, next_at: null }
     return r(d)
+  }
+  if ((m = path.match(/^\/devices\/([^/]+)\/extend$/)) && method === 'POST') {
+    const d = devices.find((x) => x.id === m![1]) ?? notFound()!
+    if (!d.expires_at) throw new ApiError(409, { error: "the device doesn't expire", code: 'conflict' })
+    d.ttl_hours += Number(b.hours)
+    d.expires_at = new Date(new Date(d.created_at).getTime() + d.ttl_hours * 3600_000).toISOString()
+    emit('device', d)
+    return r(d)
+  }
+  if ((m = path.match(/^\/devices\/([^/]+)\/shares(?:\/([^/]+))?$/))) {
+    const d = devices.find((x) => x.id === m![1]) ?? notFound()!
+    d.shares ??= []
+    if (method === 'POST') {
+      const u = users.find((x) => x.username === b.username)
+      if (!u) throw new ApiError(404, { error: `user "${String(b.username)}" not found`, code: 'not_found' })
+      d.shares = [...d.shares.filter((x) => x.user_id !== u.id), { user_id: u.id, username: u.username, role: b.role as ShareRole, created_at: now() }]
+    }
+    if (method === 'DELETE') {
+      d.shares = d.shares.filter((x) => x.user_id !== m![2])
+      return undefined as T
+    }
+    return r(d.shares)
   }
   if ((m = path.match(/^\/devices\/([^/]+)\/guacamole$/))) return r({ url: 'https://guacamole.' + BASE + '/#/?data=mock' })
   if ((m = path.match(/^\/devices\/([^/]+)\/reset-password$/)) && method === 'POST') {

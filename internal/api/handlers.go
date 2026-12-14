@@ -132,7 +132,7 @@ func (s *Server) createBackup(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return writeJSON(w, http.StatusAccepted, d)
+	return writeJSON(w, http.StatusAccepted, s.forCaller(r, d))
 }
 
 func (s *Server) deleteBackup(w http.ResponseWriter, r *http.Request) error {
@@ -140,7 +140,7 @@ func (s *Server) deleteBackup(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return writeJSON(w, http.StatusOK, d)
+	return writeJSON(w, http.StatusOK, s.forCaller(r, d))
 }
 
 func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) error {
@@ -148,7 +148,7 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return writeJSON(w, http.StatusAccepted, d)
+	return writeJSON(w, http.StatusAccepted, s.forCaller(r, d))
 }
 
 func (s *Server) setBackupSchedule(w http.ResponseWriter, r *http.Request) error {
@@ -160,7 +160,7 @@ func (s *Server) setBackupSchedule(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
-	return writeJSON(w, http.StatusOK, d)
+	return writeJSON(w, http.StatusOK, s.forCaller(r, d))
 }
 
 func (s *Server) guacamole(w http.ResponseWriter, r *http.Request) error {

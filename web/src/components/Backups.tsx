@@ -5,7 +5,7 @@ import { artifactsApi, fmtBytes, progress } from '../api/artifacts'
 import { CheckRow } from './CheckRow'
 import { useBackupAction } from '../api/hooks'
 import type { Device, DeviceBackup } from '../api/types'
-import { errorMessage, fmtDate, fmtMB, fmtRelative } from '../util'
+import { can, errorMessage, fmtDate, fmtMB, fmtRelative } from '../util'
 import { Badge, Confirm, Field, Modal, useToast } from './ui'
 
 const INTERVALS: { hours: number; label: string }[] = [
@@ -53,7 +53,7 @@ export function Backups({ device }: { device: Device }) {
           </button>
         )}
       </div>
-      {!bk.supported && !deleting && (
+      {!bk.supported && !deleting && can(device, 'manager') && (
         <p className="muted small">The {device.driver} driver on this device's node can't create backups.</p>
       )}
 
@@ -103,7 +103,7 @@ function BackupRow({ device, b, restoreBusy }: { device: Device; b: DeviceBackup
   const exp = useBackupAction((id: string) => artifactsApi.exportBackup(device.id, id))
   const when = b.captured_at ?? b.created_at
   const ex = b.export
-  const canExport = device.backups?.export_supported && b.state === 'ready' && (!ex || ex.state === 'failed')
+  const canExport = can(device, 'manager') && device.backups?.export_supported && b.state === 'ready' && (!ex || ex.state === 'failed')
   const restoringThis = restoreBusy && device.backups?.restore.backup_id === b.id
 
   return (
@@ -170,15 +170,17 @@ function BackupRow({ device, b, restoreBusy }: { device: Device; b: DeviceBackup
             {ex ? <RotateCw size={14} /> : <CloudUpload size={14} />} {ex ? 'Retry' : 'Store off-node'}
           </button>
         )}
-        <button
-          className="btn btn-sm btn-danger-ghost"
-          onClick={() => setAsk('delete')}
-          disabled={restoringThis || del.isPending}
-          aria-label={`Delete backup ${backupTitle(b)}`}
-          title="Delete backup"
-        >
-          <Trash2 size={14} />
-        </button>
+        {can(device, 'manager') && (
+          <button
+            className="btn btn-sm btn-danger-ghost"
+            onClick={() => setAsk('delete')}
+            disabled={restoringThis || del.isPending}
+            aria-label={`Delete backup ${backupTitle(b)}`}
+            title="Delete backup"
+          >
+            <Trash2 size={14} />
+          </button>
+        )}
       </span>
       {ask === 'restore' && (
         <Confirm
@@ -341,6 +343,7 @@ function Schedule({ device }: { device: Device }) {
       <button
         className="btn btn-sm"
         disabled={device.state === 'destroying'}
+        hidden={!can(device, 'manager')}
         onClick={() => {
           setHours(s.interval_hours || 24)
           setKeep(s.keep || 7)

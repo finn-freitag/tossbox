@@ -37,11 +37,13 @@ type Server struct {
 	log   *slog.Logger
 	ui    http.Handler
 	login *loginLimiter
+	oidc  *oidcState
 }
 
 // New creates the API server; ui serves everything outside /api.
 func New(c *core.Service, ui http.Handler, log *slog.Logger) *Server {
-	return &Server{core: c, log: log.With("component", "api"), ui: ui, login: &loginLimiter{m: map[string][]time.Time{}}}
+	return &Server{core: c, log: log.With("component", "api"), ui: ui, login: &loginLimiter{m: map[string][]time.Time{}},
+		oidc: &oidcState{httpClient: &http.Client{Timeout: 20 * time.Second}}}
 }
 
 type ctxKey struct{}
@@ -115,6 +117,8 @@ func (s *Server) Handler() http.Handler {
 
 	admin("GET /api/settings", s.getSettings)
 	admin("PUT /api/settings", s.putSettings)
+
+	s.accountRoutes(mux)
 
 	mux.Handle("GET /api/events", s.wrap(s.eventsHandler, true, false))
 	mux.Handle("/api/", s.wrap(func(w http.ResponseWriter, r *http.Request) error {
@@ -251,6 +255,8 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) error {
 		"base_domain":       cfg.BaseDomain,
 		"guacamole_enabled": cfg.GuacamoleEnabled(),
 		"setup_required":    n == 0,
+		"password_login":    !cfg.DisablePasswordLogin,
+		"oidc":              map[string]any{"enabled": cfg.OIDC.Enabled(), "button_label": cfg.OIDC.ButtonLabel},
 	})
 }
 
@@ -300,6 +306,9 @@ func (l *loginLimiter) fail(ip string) {
 var dummyHash, _ = core.HashPassword("tossbox-dummy-password")
 
 func (s *Server) loginHandler(w http.ResponseWriter, r *http.Request) error {
+	if s.core.Config().DisablePasswordLogin {
+		return passwordLoginDisabled
+	}
 	ip := s.clientIP(r)
 	if s.login.blocked(ip) {
 		return model.Errf(model.CodeUnauthorized, "too many failed logins, try again later")
@@ -321,20 +330,9 @@ func (s *Server) loginHandler(w http.ResponseWriter, r *http.Request) error {
 		s.login.fail(ip)
 		return model.Errf(model.CodeUnauthorized, "invalid username or password")
 	}
-	tok, err := secrets.Token("")
-	if err != nil {
+	if err := s.startSession(w, r, u, "password"); err != nil {
 		return err
 	}
-	cfg := s.core.Config()
-	exp := time.Now().Add(cfg.SessionTTL)
-	if err := s.core.Store().CreateSession(r.Context(), secrets.Hash(tok), u.ID, exp); err != nil {
-		return err
-	}
-	http.SetCookie(w, &http.Cookie{
-		Name: sessionCookie, Value: tok, Path: "/", Expires: exp, HttpOnly: true,
-		Secure: cfg.SecureCookies || r.TLS != nil, SameSite: http.SameSiteLaxMode,
-	})
-	s.core.Store().Audit(r.Context(), u.ID, "auth.login", "", map[string]any{"ip": ip})
 	v, err := s.core.UserView(r.Context(), u)
 	if err != nil {
 		return err

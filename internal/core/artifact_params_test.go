@@ -1,0 +1,62 @@
+package core
+
+import (
+	"encoding/json"
+	"reflect"
+	"testing"
+
+	agentv1 "github.com/finn-freitag/tb-proto/gen/agent/v1"
+	"google.golang.org/protobuf/encoding/protojson"
+
+	"github.com/finn-freitag/tossbox/internal/catalog"
+	"github.com/finn-freitag/tossbox/internal/store"
+)
+
+func TestArtifactTemplateParams(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		params map[string]string
+		info   map[string]string
+		want   map[string]string
+	}{
+		{"no metadata keeps params", map[string]string{"firmware": "efi", "tpm": "true"}, nil,
+			map[string]string{"firmware": "efi", "tpm": "true"}},
+		{"windows secure boot + tpm", map[string]string{"docker_qemu.version": "11"},
+			map[string]string{"firmware": "uefi-secureboot", "tpm": "2.0", "machine": "q35", "disk_bus": "sata", "net_model": "e1000e", "video": "vga"},
+			map[string]string{"docker_qemu.version": "11", "firmware": "efi", "secure_boot": "true", "tpm": "true",
+				"machine": "q35", "disk_bus": "sata", "net_model": "e1000e", "video": "vga"}},
+		{"uefi without tpm overrides the template", map[string]string{"firmware": "efi", "secure_boot": "true", "tpm": "true"},
+			map[string]string{"firmware": "uefi", "machine": "q35"},
+			map[string]string{"firmware": "efi", "secure_boot": "false", "tpm": "false", "machine": "q35"}},
+		{"bios", map[string]string{"firmware": "efi"}, map[string]string{"firmware": "bios", "machine": "pc"},
+			map[string]string{"secure_boot": "false", "tpm": "false", "machine": "pc"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			orig := map[string]string{}
+			for k, v := range c.params {
+				orig[k] = v
+			}
+			got := artifactTemplateParams(c.params, &agentv1.ArtifactInfo{Params: c.info})
+			if !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("got %v, want %v", got, c.want)
+			}
+			if !reflect.DeepEqual(c.params, orig) {
+				t.Fatalf("input modified: %v", c.params)
+			}
+		})
+	}
+}
+
+// A Windows image captured with Secure Boot and TPM must come back with
+// UEFI + Secure Boot + TPM, not BIOS.
+func TestUserTemplateBootParams(t *testing.T) {
+	base, _ := json.Marshal(&catalog.Template{ID: "windows-11-pro", Family: "windows", Params: map[string]string{"docker_qemu.version": "11"}})
+	info, _ := protojson.Marshal(&agentv1.ArtifactInfo{Driver: "libvirt", Arch: "x86_64",
+		Params: map[string]string{"firmware": "uefi-secureboot", "tpm": "2.0", "machine": "q35", "disk_bus": "sata"}})
+	tpl := userCatalogTemplate(&store.UserTemplate{ID: "t1", Name: "win", Family: "windows", Driver: "libvirt", Arch: "x86_64",
+		ArtifactID: "a1", Template: base, Info: info})
+	p := tpl.Params
+	if p["firmware"] != "efi" || p["secure_boot"] != "true" || p["tpm"] != "true" || p["disk_bus"] != "sata" || p["docker_qemu.version"] != "11" {
+		t.Fatalf("params: %v", p)
+	}
+}

@@ -156,7 +156,7 @@ func (s *Service) applyBackupReports(ctx context.Context, d *store.Device, in []
 			continue
 		}
 		if bs.GetState() == agentv1.BackupState_BACKUP_STATE_FAILED && old.State != store.BackupFailed && !old.Internal {
-			s.events.BackupFailed(d.OwnerID, events.Failure{DeviceID: d.ID, DeviceName: d.Name, ID: old.ID, Error: bs.GetError()})
+			s.events.BackupFailed(s.deviceAudience(ctx, d, RoleManager), events.Failure{DeviceID: d.ID, DeviceName: d.Name, ID: old.ID, Error: bs.GetError()})
 		}
 		ex := bs.GetExport()
 		if ex == nil || old.Export == nil || ex.GetArtifactId() != old.Export.ArtifactID {
@@ -177,7 +177,7 @@ func (s *Service) applyBackupReports(ctx context.Context, d *store.Device, in []
 			s.log.Warn("export progress", "device", d.ID, "err", err)
 		}
 		if failed && !old.Internal {
-			s.events.ExportFailed(d.OwnerID, events.Failure{DeviceID: d.ID, DeviceName: d.Name, ID: old.Export.ArtifactID, Error: p.Error})
+			s.events.ExportFailed(s.deviceAudience(ctx, d, RoleManager), events.Failure{DeviceID: d.ID, DeviceName: d.Name, ID: old.Export.ArtifactID, Error: p.Error})
 		}
 		if failed && old.Internal {
 			s.moveExportFailed(ctx, d.ID, old.Export.ArtifactID, p.Error)
@@ -425,7 +425,7 @@ func (s *Service) RestoreBackupAsDevice(ctx context.Context, p Principal, id str
 	tpl := &catalog.Template{
 		ID: ts.ID, Name: src.TemplateName, Family: ts.Family, Version: ts.Version, Icon: ts.Icon,
 		GuestProfile: ts.GuestProfile, Readiness: ts.Readiness, DefaultUser: ts.DefaultUser,
-		SupportedServices: src.Services, ServicePorts: src.ServicePorts, Params: ts.Params,
+		SupportedServices: src.Services, ServicePorts: src.ServicePorts, Params: artifactTemplateParams(ts.Params, info),
 		Images:           map[string]catalog.Image{a.Driver: ts.Image},
 		MinResources:     catalog.Resources{VCPUs: 1, RAMMB: 128, StorageGB: max(info.GetMinStorageGb(), 1)},
 		DefaultResources: catalog.Resources{VCPUs: src.Resources.VCPUs, CPUCapPercent: src.Resources.CPUCapPercent, RAMMB: src.Resources.RAMMB, StorageGB: max(src.Resources.StorageGB, info.GetMinStorageGb())},

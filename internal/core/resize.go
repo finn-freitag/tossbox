@@ -49,7 +49,8 @@ func resizeView(d *store.Device, caps model.ResizeCapabilities) ResizeView {
 // capacity (scheduler fit without the device itself) and what the driver
 // can change (live or only while stopped).
 func (s *Service) ResizeDevice(ctx context.Context, p Principal, id string, req ResizeRequest) (*DeviceView, error) {
-	d, err := s.GetDevice(ctx, p, id)
+	// Owner and admins only; the device's owner's quota applies either way.
+	d, _, err := s.AuthorizeDevice(ctx, p, id, RoleOwner)
 	if err != nil {
 		return nil, err
 	}

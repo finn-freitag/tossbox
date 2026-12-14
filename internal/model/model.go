@@ -89,6 +89,12 @@ type Settings struct {
 	// OrphanBackupRetentionDays: off-node backups of deleted devices are
 	// deleted this many days after the device (0 = kept until deleted).
 	OrphanBackupRetentionDays int `json:"orphan_backup_retention_days"`
+	// NotifyBlockPrivateTargets refuses webhook / ntfy deliveries to
+	// loopback and private addresses (SSRF protection for shared instances).
+	NotifyBlockPrivateTargets bool `json:"notify_block_private_targets"`
+	// NewUserQuota is the quota of users created on their first single
+	// sign-on login.
+	NewUserQuota Quota `json:"new_user_quota"`
 }
 
 // Backup export policies.
@@ -114,6 +120,7 @@ func DefaultSettings() Settings {
 		PublicVNCAllowed:        true,
 		PublicADBAllowed:        false,
 		BackupExport:            BackupExportOptional,
+		NewUserQuota:            Quota{}.Normalize(),
 	}
 }
 

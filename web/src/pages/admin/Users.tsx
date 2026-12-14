@@ -3,7 +3,7 @@ import type { ChangeEvent, FormEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Pencil, Plus, Trash2, Users as UsersIcon } from 'lucide-react'
 import { api } from '../../api/client'
-import { qk, useMe, useNodes, useTemplates, useUsers } from '../../api/hooks'
+import { qk, useInfo, useMe, useNodes, useTemplates, useUsers } from '../../api/hooks'
 import type { Quota, Role, User } from '../../api/types'
 import { ALL_DRIVERS, ALL_EXPOSURES, emptyQuota } from '../../api/types'
 import { Badge, ChipSelect, Confirm, Empty, ErrorBox, Field, Loading, Modal, useToast } from '../../components/ui'
@@ -53,7 +53,8 @@ export function UsersPage() {
               {users.data.map((u) => (
                 <tr key={u.id}>
                   <td>
-                    <strong>{u.username}</strong> {u.role === 'admin' && <Badge tone="info">admin</Badge>}
+                    <strong>{u.username}</strong> {u.role === 'admin' && <Badge tone="info">admin</Badge>} {u.sso && <Badge>SSO</Badge>}
+                    {u.email && <div className="muted small">{u.email}</div>}
                   </td>
                   <td>
                     {u.usage.machines} / {limitText(u.quota.max_machines)}
@@ -112,6 +113,9 @@ export function UsersPage() {
 function UserEditor({ user, onClose }: { user: User | null; onClose: () => void }) {
   const [username, setUsername] = useState(user?.username ?? '')
   const [password, setPassword] = useState('')
+  const [email, setEmail] = useState(user?.email ?? '')
+  const info = useInfo()
+  const sso = !!info.data?.oidc?.enabled
   const [role, setRole] = useState<Role>(user?.role ?? 'user')
   const [quota, setQuota] = useState<Quota>(user ? { ...user.quota } : emptyQuota())
   const [busy, setBusy] = useState(false)
@@ -130,8 +134,8 @@ function UserEditor({ user, onClose }: { user: User | null; onClose: () => void 
     setBusy(true)
     setError('')
     try {
-      if (user) await api.patchUser(user.id, { role, quota, ...(password ? { password } : {}) })
-      else await api.createUser({ username: username.trim(), password, role, quota })
+      if (user) await api.patchUser(user.id, { role, quota, email: email.trim(), ...(password ? { password } : {}) })
+      else await api.createUser({ username: username.trim(), password, role, quota, email: email.trim() })
       qc.invalidateQueries({ queryKey: qk.users })
       qc.invalidateQueries({ queryKey: qk.me })
       toast(user ? 'User saved' : 'User created')
@@ -151,7 +155,10 @@ function UserEditor({ user, onClose }: { user: User | null; onClose: () => void 
             <input value={username} onChange={(e) => setUsername(e.target.value)} disabled={!!user} required autoComplete="off" />
           </Field>
           <Field label={user ? 'New password (optional)' : 'Password'}>
-            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required={!user} minLength={8} autoComplete="new-password" />
+            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required={!user && !sso} minLength={8} autoComplete="new-password" />
+          </Field>
+          <Field label="Email (optional)" hint={sso ? "Links the user's first single sign-on login with this verified address." : undefined}>
+            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="off" />
           </Field>
           <Field label="Role">
             <select value={role} onChange={(e) => setRole(e.target.value as Role)}>

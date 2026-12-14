@@ -46,7 +46,7 @@ func (s *Server) exportBackup(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return writeJSON(w, http.StatusAccepted, d)
+	return writeJSON(w, http.StatusAccepted, s.forCaller(r, d))
 }
 
 func (s *Server) saveAsTemplate(w http.ResponseWriter, r *http.Request) error {
@@ -70,7 +70,7 @@ func (s *Server) resizeDevice(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return writeJSON(w, http.StatusOK, d)
+	return writeJSON(w, http.StatusOK, s.forCaller(r, d))
 }
 
 func (s *Server) moveDevice(w http.ResponseWriter, r *http.Request) error {
@@ -190,7 +190,7 @@ func (s *Server) restoreOffNodeBackup(w http.ResponseWriter, r *http.Request) er
 	if err != nil {
 		return err
 	}
-	return writeJSON(w, http.StatusCreated, d)
+	return writeJSON(w, http.StatusCreated, s.forCaller(r, d))
 }
 
 func (s *Server) listUserTemplates(w http.ResponseWriter, r *http.Request) error {

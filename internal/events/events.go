@@ -28,6 +28,8 @@ type Subscriber struct {
 type Broker struct {
 	mu   sync.Mutex
 	subs map[*Subscriber]struct{}
+	// notifier receives the hooks (hooks.go).
+	notifier Notifier
 }
 
 // NewBroker creates a broker.
@@ -60,6 +62,27 @@ func (b *Broker) Publish(typ string, data any, ownerID string, adminOnly bool) {
 	defer b.mu.Unlock()
 	for s := range b.subs {
 		if !s.IsAdmin && (adminOnly || s.UserID != ownerID) {
+			continue
+		}
+		select {
+		case s.C <- ev:
+		default:
+		}
+	}
+}
+
+// PublishTo sends an event to the subscribers of exactly one user (admins
+// don't get a copy), e.g. role-adapted device views for share recipients.
+func (b *Broker) PublishTo(typ string, data any, userID string) {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return
+	}
+	ev := Event{Type: typ, Data: raw, OwnerID: userID}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for s := range b.subs {
+		if s.UserID != userID {
 			continue
 		}
 		select {

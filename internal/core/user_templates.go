@@ -79,7 +79,8 @@ func userTemplateView(t *store.UserTemplate) *UserTemplateView {
 // SaveAsTemplate captures an image of the device (current disks or a ready
 // local backup) and makes it a personal template of the caller.
 func (s *Service) SaveAsTemplate(ctx context.Context, p Principal, id string, req SaveTemplateRequest) (*UserTemplateView, error) {
-	d, err := s.GetDevice(ctx, p, id)
+	// Owner and admins only: the template becomes the caller's own.
+	d, _, err := s.AuthorizeDevice(ctx, p, id, RoleOwner)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +221,7 @@ func (s *Service) applyCaptureReports(ctx context.Context, d *store.Device, in [
 				}
 				if ok, _ := s.store.FinishUserTemplate(ctx, t.ID, store.TemplateFailed, msg, "", "", 0); ok {
 					s.store.FailArtifact(ctx, t.ArtifactID, msg)
-					s.events.CaptureFailed(t.OwnerID, events.Failure{DeviceID: d.ID, DeviceName: d.Name, ID: t.ID, Error: msg})
+					s.events.CaptureFailed(events.Audience{OwnerID: t.OwnerID}, events.Failure{DeviceID: d.ID, DeviceName: d.Name, ID: t.ID, Error: msg})
 					changed = true
 				}
 			case agentv1.CaptureState_CAPTURE_STATE_READY:
@@ -244,6 +245,11 @@ func (s *Service) finishCapture(ctx context.Context, t *store.UserTemplate) bool
 	ok, err := s.store.FinishUserTemplate(ctx, t.ID, store.TemplateReady, "", info.GetArch(), info.GetBackend(), info.GetMinStorageGb())
 	if err == nil && ok {
 		s.log.Info("template captured", "template", t.ID, "name", t.Name)
+		f := events.Failure{DeviceID: t.SourceDeviceID, ID: t.ID}
+		if d, err := s.store.GetDevice(ctx, t.SourceDeviceID); err == nil {
+			f.DeviceName = d.Name
+		}
+		s.events.TemplateReady(events.Audience{OwnerID: t.OwnerID}, f)
 	}
 	return ok
 }
@@ -293,6 +299,7 @@ func userCatalogTemplate(t *store.UserTemplate) *catalog.Template {
 	tpl.Version = t.CreatedAt.UTC().Format("20060102150405")
 	tpl.Images = map[string]catalog.Image{t.Driver: {URL: "artifact:" + t.ArtifactID, Format: info.GetFormat(), SHA256: t.SHA256}}
 	tpl.Source = "user"
+	tpl.Params = artifactTemplateParams(tpl.Params, info)
 	tpl.ArchVariants = nil // single-arch: only nodes with t.Driver and t.Arch
 	if t.Arch != "" {
 		tpl.Arch = []string{t.Arch}

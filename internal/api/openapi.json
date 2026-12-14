@@ -231,6 +231,17 @@
      "created_at": {
       "type": "string",
       "format": "date-time"
+     },
+     "email": {
+      "type": "string"
+     },
+     "has_password": {
+      "type": "boolean",
+      "description": "can log in with a local password (false for users created by single sign-on)"
+     },
+     "sso": {
+      "type": "boolean",
+      "description": "has a linked single sign-on identity"
      }
     }
    },
@@ -708,6 +719,25 @@
      "image_capture": {
       "type": "boolean",
       "description": "the device can be saved as a template"
+     },
+     "access": {
+      "type": "string",
+      "description": "caller's role: owner | admin | manager | user | viewer. viewer: status only (no credentials/connect/internal_ip/allowlist/params/backup items); user: + credentials, console, power; manager: + extend, rename, allowlist, backups, password reset; owner/admin: + delete, share, ttl_hours"
+     },
+     "shared": {
+      "type": "boolean",
+      "description": "the device belongs to another user and is shared with the caller"
+     },
+     "shares": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Share"
+      },
+      "description": "only for the owner and admins"
+     },
+     "max_ttl_hours": {
+      "type": "integer",
+      "description": "the owner's TTL limit (0 = none); extend stops there"
      }
     }
    },
@@ -1271,6 +1301,137 @@
       }
      }
     }
+   },
+   "Share": {
+    "type": "object",
+    "properties": {
+     "user_id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "username": {
+      "type": "string"
+     },
+     "role": {
+      "type": "string",
+      "description": "viewer | user | manager"
+     },
+     "created_at": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   },
+   "NotificationChannel": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "name": {
+      "type": "string"
+     },
+     "type": {
+      "type": "string",
+      "description": "webhook | ntfy | email"
+     },
+     "global": {
+      "type": "boolean",
+      "description": "admin channel (all devices, node events)"
+     },
+     "config": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      },
+      "description": "webhook: url; ntfy: server, topic; email: address"
+     },
+     "has_secret": {
+      "type": "boolean",
+      "description": "a webhook signing secret / ntfy token is set (never returned)"
+     },
+     "events": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "device.expiring | device.ready | device.expired | device.deleted | device.failed | backup.created | backup.failed | backup.export_failed | template.ready | template.failed | device.moved | device.move_failed | node.offline | node.online (node.* for admins)"
+     },
+     "enabled": {
+      "type": "boolean"
+     },
+     "created_at": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "last_sent_at": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time"
+     },
+     "last_error": {
+      "type": "string"
+     }
+    }
+   },
+   "NotificationChannelRequest": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "type": {
+      "type": "string",
+      "description": "create only: webhook | ntfy | email"
+     },
+     "config": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      }
+     },
+     "secret": {
+      "type": "string",
+      "description": "webhook: HMAC-SHA256 key for X-Tossbox-Signature (sha256=<hex of the body's HMAC>); ntfy: access token. \"\" removes, omitted keeps"
+     },
+     "events": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "omitted on create = all device and backup events"
+     },
+     "enabled": {
+      "type": "boolean"
+     }
+    }
+   },
+   "NotificationSettings": {
+    "type": "object",
+    "properties": {
+     "expiry_lead_minutes": {
+      "type": "integer",
+      "description": "warn this long before a device expires (0 = off, max 10080, default 60)"
+     },
+     "events": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "readOnly": true
+     },
+     "email_available": {
+      "type": "boolean",
+      "readOnly": true
+     },
+     "links_available": {
+      "type": "boolean",
+      "readOnly": true
+     }
+    }
    }
   }
  },
@@ -1291,7 +1452,35 @@
        "application/json": {
         "schema": {
          "type": "object",
-         "properties": {}
+         "properties": {
+          "version": {
+           "type": "string"
+          },
+          "base_domain": {
+           "type": "string"
+          },
+          "guacamole_enabled": {
+           "type": "boolean"
+          },
+          "setup_required": {
+           "type": "boolean"
+          },
+          "password_login": {
+           "type": "boolean",
+           "description": "false = only single sign-on"
+          },
+          "oidc": {
+           "type": "object",
+           "properties": {
+            "enabled": {
+             "type": "boolean"
+            },
+            "button_label": {
+             "type": "string"
+            }
+           }
+          }
+         }
         }
        }
       }
@@ -1612,7 +1801,7 @@
   },
   "/api/devices": {
    "get": {
-    "summary": "List own devices (admins: all, ?all=false for own)",
+    "summary": "List own devices (admins: all, ?all=false for own) (own devices plus devices shared with the caller, marked shared=true)",
     "responses": {
      "200": {
       "description": "Devices",
@@ -1713,7 +1902,7 @@
     }
    },
    "patch": {
-    "summary": "Power on/off, rename, change TTL or allowlist",
+    "summary": "Power on/off, rename, change TTL or allowlist (power: user access; name/allowlist: manager; ttl_hours: owner or admin)",
     "parameters": [
      {
       "name": "id",
@@ -1759,7 +1948,7 @@
     }
    },
    "delete": {
-    "summary": "Delete a device (asynchronous)",
+    "summary": "Delete a device (asynchronous) (owner or admin)",
     "parameters": [
      {
       "name": "id",
@@ -3172,6 +3361,665 @@
         }
        }
       }
+     }
+    }
+   }
+  },
+  "/api/devices/{id}/extend": {
+   "post": {
+    "summary": "Extend the device's lifetime (manager access; within the owner's max_ttl_hours unless admin)",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "hours"
+        ],
+        "properties": {
+         "hours": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 720
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Device",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Device"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/devices/{id}/shares": {
+   "get": {
+    "summary": "Shares of the device (owner and admins)",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Shares",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/Share"
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "summary": "Share the device with a user or change their role (owner and admins)",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "username",
+         "role"
+        ],
+        "properties": {
+         "username": {
+          "type": "string"
+         },
+         "role": {
+          "type": "string",
+          "enum": [
+           "viewer",
+           "user",
+           "manager"
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Shares",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/Share"
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/devices/{id}/shares/{user_id}": {
+   "delete": {
+    "summary": "Remove a share (owner/admin; recipients may remove their own)",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     },
+     {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Removed"
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/me/notification-settings": {
+   "get": {
+    "summary": "Notification preferences",
+    "responses": {
+     "200": {
+      "description": "Settings",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/NotificationSettings"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "summary": "Set notification preferences",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/NotificationSettings"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Settings",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/NotificationSettings"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/me/notification-channels": {
+   "get": {
+    "summary": "notification channels",
+    "responses": {
+     "200": {
+      "description": "Channels",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/NotificationChannel"
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "summary": "create a notification channel",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/NotificationChannelRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Channel",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/NotificationChannel"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/me/notification-channels/{cid}": {
+   "patch": {
+    "summary": "change a notification channel",
+    "parameters": [
+     {
+      "name": "cid",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/NotificationChannelRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Channel",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/NotificationChannel"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "summary": "delete a notification channel",
+    "parameters": [
+     {
+      "name": "cid",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Deleted"
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/me/notification-channels/{cid}/test": {
+   "post": {
+    "summary": "send a test notification now",
+    "parameters": [
+     {
+      "name": "cid",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Channel (last_sent_at updated); 400 with the reason if delivery failed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/NotificationChannel"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/notification-channels": {
+   "get": {
+    "summary": "Admin: global notification channels",
+    "responses": {
+     "200": {
+      "description": "Channels",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/NotificationChannel"
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "summary": "Admin: global create a notification channel",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/NotificationChannelRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Channel",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/NotificationChannel"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/notification-channels/{cid}": {
+   "patch": {
+    "summary": "Admin: global change a notification channel",
+    "parameters": [
+     {
+      "name": "cid",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/NotificationChannelRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Channel",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/NotificationChannel"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "summary": "Admin: global delete a notification channel",
+    "parameters": [
+     {
+      "name": "cid",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Deleted"
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/notification-channels/{cid}/test": {
+   "post": {
+    "summary": "Admin: global send a test notification now",
+    "parameters": [
+     {
+      "name": "cid",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Channel (last_sent_at updated); 400 with the reason if delivery failed",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/NotificationChannel"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/auth/oidc/login": {
+   "get": {
+    "summary": "Browser: start single sign-on (OIDC code flow with PKCE); redirects to the identity provider",
+    "security": [],
+    "parameters": [
+     {
+      "name": "redirect",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      },
+      "description": "local path to return to"
+     }
+    ],
+    "responses": {
+     "302": {
+      "description": "Redirect to the identity provider"
+     }
+    }
+   }
+  },
+  "/api/auth/oidc/callback": {
+   "get": {
+    "summary": "Browser: single sign-on callback; sets the session cookie, redirects to the app or /login?sso_error=...",
+    "security": [],
+    "responses": {
+     "302": {
+      "description": "Redirect"
      }
     }
    }

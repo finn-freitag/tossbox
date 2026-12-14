@@ -13,6 +13,7 @@ import (
 	"github.com/finn-freitag/tossbox/internal/catalog"
 	"github.com/finn-freitag/tossbox/internal/hostname"
 	"github.com/finn-freitag/tossbox/internal/model"
+	"github.com/finn-freitag/tossbox/internal/notify"
 	"github.com/finn-freitag/tossbox/internal/scheduler"
 	"github.com/finn-freitag/tossbox/internal/secrets"
 	"github.com/finn-freitag/tossbox/internal/store"
@@ -541,29 +542,26 @@ func usageOf(devs []*store.Device) model.Usage {
 	return u
 }
 
-// GetDevice returns a device the principal may see.
-func (s *Service) GetDevice(ctx context.Context, p Principal, id string) (*store.Device, error) {
-	if _, err := uuid.Parse(id); err != nil {
-		return nil, model.Errf(model.CodeNotFound, "device not found")
-	}
-	d, err := s.store.GetDevice(ctx, id)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && !p.IsAdmin() && d.OwnerID != p.User.ID) {
-		return nil, model.Errf(model.CodeNotFound, "device not found")
-	}
-	return d, err
-}
-
-// DeviceView returns the API view of a device.
+// DeviceView returns the API view of a device for the caller (owners and
+// admins also get the device's shares).
 func (s *Service) DeviceView(ctx context.Context, p Principal, id string) (*DeviceView, error) {
-	d, err := s.GetDevice(ctx, p, id)
+	d, role, err := s.AuthorizeDevice(ctx, p, id, RoleViewer)
 	if err != nil {
 		return nil, err
 	}
-	return s.view(ctx, d), nil
+	v := forRole(s.view(ctx, d), role, accessName(p, d, role))
+	v.MaxTTLHours = s.ownerMaxTTL(ctx, d)
+	if role == RoleOwner {
+		if v.Shares, err = s.store.ListDeviceShares(ctx, d.ID); err != nil {
+			return nil, err
+		}
+	}
+	return v, nil
 }
 
-// ListDevices returns devices visible to the principal. Admins see all
-// devices unless all=false; owner filters by user.
+// ListDevices returns devices visible to the principal: their own and the
+// ones shared with them (marked shared). Admins see all devices unless
+// all=false; owner filters by user.
 func (s *Service) ListDevices(ctx context.Context, p Principal, owner string, all bool) ([]*DeviceView, error) {
 	filter := p.User.ID
 	if p.IsAdmin() {
@@ -576,12 +574,49 @@ func (s *Service) ListDevices(ctx context.Context, p Principal, owner string, al
 	if err != nil {
 		return nil, err
 	}
+	var shared []*store.Device
+	roles := map[string]string{}
+	if filter == p.User.ID {
+		if shared, roles, err = s.store.ListSharedDevices(ctx, p.User.ID); err != nil {
+			return nil, err
+		}
+	}
 	nodes := s.nodeIndex(ctx)
-	out := make([]*DeviceView, 0, len(devs))
+	maxTTL := map[string]int{}
+	if users, err := s.store.ListUsers(ctx); err == nil {
+		for _, u := range users {
+			maxTTL[u.ID] = u.Quota.MaxTTLHours
+		}
+	}
+	out := make([]*DeviceView, 0, len(devs)+len(shared))
 	for _, d := range devs {
-		out = append(out, s.viewWith(d, nodes))
+		v := forRole(s.viewWith(d, nodes), RoleOwner, accessName(p, d, RoleOwner))
+		v.MaxTTLHours = maxTTL[d.OwnerID]
+		out = append(out, v)
+	}
+	for _, d := range shared {
+		if d.OwnerID == p.User.ID {
+			continue
+		}
+		role, _ := ParseShareRole(roles[d.ID])
+		if p.IsAdmin() {
+			role = RoleOwner
+		}
+		v := forRole(s.viewWith(d, nodes), role, accessName(p, d, role))
+		v.Shared = true
+		v.MaxTTLHours = maxTTL[d.OwnerID]
+		out = append(out, v)
 	}
 	return out, nil
+}
+
+// ownerMaxTTL returns the device owner's TTL limit (0 = none).
+func (s *Service) ownerMaxTTL(ctx context.Context, d *store.Device) int {
+	u, err := s.store.GetUser(ctx, d.OwnerID)
+	if err != nil {
+		return 0
+	}
+	return u.Quota.MaxTTLHours
 }
 
 // UpdateDeviceRequest is the body of PATCH /api/devices/{id}.
@@ -594,7 +629,15 @@ type UpdateDeviceRequest struct {
 
 // UpdateDevice applies a PATCH.
 func (s *Service) UpdateDevice(ctx context.Context, p Principal, id string, req UpdateDeviceRequest) (*DeviceView, error) {
-	d, err := s.GetDevice(ctx, p, id)
+	// power: user; name and allowlist: manager; ttl_hours: owner.
+	need := RoleUser
+	if req.Name != nil || req.Allowlist != nil {
+		need = RoleManager
+	}
+	if req.TTLHours != nil {
+		need = RoleOwner
+	}
+	d, role, err := s.AuthorizeDevice(ctx, p, id, need)
 	if err != nil {
 		return nil, err
 	}
@@ -659,7 +702,7 @@ func (s *Service) UpdateDevice(ctx context.Context, p Principal, id string, req 
 	if req.Allowlist != nil {
 		s.SyncGateway(ctx)
 	}
-	return s.publishDevice(ctx, d), nil
+	return s.callerView(ctx, p, d, role, s.publishDevice(ctx, d)), nil
 }
 
 // ResetDevicePassword gives the device a new random password. The node's
@@ -667,7 +710,7 @@ func (s *Service) UpdateDevice(ctx context.Context, p Principal, id string, req 
 // services); until it reports success the view's password_reset.pending is
 // true. The new password is shown right away.
 func (s *Service) ResetDevicePassword(ctx context.Context, p Principal, id string) (*DeviceView, error) {
-	d, err := s.GetDevice(ctx, p, id)
+	d, role, err := s.AuthorizeDevice(ctx, p, id, RoleManager)
 	if err != nil {
 		return nil, err
 	}
@@ -706,7 +749,7 @@ func (s *Service) ResetDevicePassword(ctx context.Context, p Principal, id strin
 	}
 	s.pushDevice(d)
 	s.store.Audit(ctx, p.User.ID, "device.password_reset", d.ID, map[string]any{"hostname": d.Hostname})
-	return s.publishDevice(ctx, d), nil
+	return s.callerView(ctx, p, d, role, s.publishDevice(ctx, d)), nil
 }
 
 // hasCredentials reports whether any service of the device uses the
@@ -748,10 +791,13 @@ func (s *Service) DeleteDevice(ctx context.Context, p Principal, id string) erro
 	if err != nil {
 		return err
 	}
+	rcpt := s.deviceRecipients(ctx, d)
 	if err := s.deleteDevice(ctx, d); err != nil {
 		return err
 	}
 	s.store.Audit(ctx, p.User.ID, "device.delete", d.ID, map[string]any{"hostname": d.Hostname})
+	s.emitDeviceTo(ctx, rcpt, notify.DeviceDeleted, d, notify.SeverityInfo, d.Name+" deleted",
+		fmt.Sprintf("The device %s (%s) was deleted by %s.", d.Name, d.Hostname, p.User.Username), nil)
 	return nil
 }
 
@@ -782,10 +828,16 @@ func (s *Service) deleteDevice(ctx context.Context, d *store.Device) error {
 // removeDevice deletes the row (freeing ports and lease) and notifies clients.
 func (s *Service) removeDevice(ctx context.Context, d *store.Device) error {
 	s.deviceArtifactsGone(ctx, d)
+	shares, _ := s.store.ListDeviceShares(ctx, d.ID) // deleted with the device
 	if err := s.store.DeleteDevice(ctx, d.ID); err != nil {
 		return err
 	}
 	s.events.Publish("device_deleted", map[string]string{"id": d.ID}, d.OwnerID, false)
+	for _, sh := range shares {
+		if !sh.UserIsAdmin {
+			s.events.PublishTo("device_deleted", map[string]string{"id": d.ID}, sh.UserID)
+		}
+	}
 	s.SyncGateway(ctx)
 	s.log.Info("device removed", "device", d.ID, "hostname", d.Hostname)
 	return nil

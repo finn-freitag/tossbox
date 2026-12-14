@@ -26,6 +26,12 @@ type UserView struct {
 	Quota     model.Quota `json:"quota"`
 	Usage     model.Usage `json:"usage"`
 	CreatedAt time.Time   `json:"created_at"`
+	// Email is set by admins or taken from a verified single sign-on claim.
+	Email string `json:"email"`
+	// HasPassword: the user can log in with a local password.
+	HasPassword bool `json:"has_password"`
+	// SSO: the user has a linked single sign-on identity.
+	SSO bool `json:"sso"`
 	// Measured is what the user's devices actually use right now
 	// (Usage is what they reserve). Only set for the caller's own view.
 	Measured *MeasuredUsage `json:"measured,omitempty"`
@@ -141,7 +147,9 @@ func (s *Service) UserView(ctx context.Context, u *store.User) (*UserView, error
 	if err != nil {
 		return nil, err
 	}
-	return &UserView{ID: u.ID, Username: u.Username, Role: u.Role, SSHKeys: u.SSHKeys, ADBKeys: u.ADBKeys, Quota: u.Quota.Normalize(), Usage: usage, CreatedAt: u.CreatedAt}, nil
+	sso, _ := s.store.UserHasIdentity(ctx, u.ID)
+	return &UserView{ID: u.ID, Username: u.Username, Role: u.Role, SSHKeys: u.SSHKeys, ADBKeys: u.ADBKeys, Quota: u.Quota.Normalize(), Usage: usage, CreatedAt: u.CreatedAt,
+		Email: u.Email, HasPassword: u.HasPassword(), SSO: sso}, nil
 }
 
 // ListUsers returns all users (admin).
@@ -158,9 +166,14 @@ func (s *Service) ListUsers(ctx context.Context) ([]*UserView, error) {
 	for _, d := range devs {
 		byOwner[d.OwnerID] = append(byOwner[d.OwnerID], d)
 	}
+	sso, err := s.store.UsersWithIdentity(ctx)
+	if err != nil {
+		return nil, err
+	}
 	out := []*UserView{}
 	for _, u := range users {
-		out = append(out, &UserView{ID: u.ID, Username: u.Username, Role: u.Role, SSHKeys: u.SSHKeys, ADBKeys: u.ADBKeys, Quota: u.Quota, Usage: usageOf(byOwner[u.ID]), CreatedAt: u.CreatedAt})
+		out = append(out, &UserView{ID: u.ID, Username: u.Username, Role: u.Role, SSHKeys: u.SSHKeys, ADBKeys: u.ADBKeys, Quota: u.Quota, Usage: usageOf(byOwner[u.ID]), CreatedAt: u.CreatedAt,
+			Email: u.Email, HasPassword: u.HasPassword(), SSO: sso[u.ID]})
 	}
 	return out, nil
 }
@@ -171,6 +184,20 @@ type CreateUserRequest struct {
 	Password string      `json:"password"`
 	Role     string      `json:"role"`
 	Quota    model.Quota `json:"quota"`
+	// Email (optional) links the user's first single sign-on login.
+	Email string `json:"email"`
+}
+
+// normalizeEmail validates an optional email address.
+func normalizeEmail(e string) (string, error) {
+	e = strings.TrimSpace(e)
+	if e == "" {
+		return "", nil
+	}
+	if len(e) > 254 || strings.ContainsAny(e, " \r\n<>,;") || strings.Count(e, "@") != 1 || strings.HasPrefix(e, "@") || strings.HasSuffix(e, "@") {
+		return "", model.Errf(model.CodeValidation, "invalid email address")
+	}
+	return e, nil
 }
 
 // CreateUser creates a user (admin).
@@ -179,7 +206,15 @@ func (s *Service) CreateUser(ctx context.Context, p Principal, req CreateUserReq
 	if err := validateUsername(req.Username); err != nil {
 		return nil, err
 	}
-	if err := validatePassword(req.Password); err != nil {
+	// Without single sign-on every user needs a password; with it, users
+	// may be created without one (they log in via the identity provider).
+	if req.Password != "" || !s.cfg.OIDC.Enabled() {
+		if err := validatePassword(req.Password); err != nil {
+			return nil, err
+		}
+	}
+	email, err := normalizeEmail(req.Email)
+	if err != nil {
 		return nil, err
 	}
 	if req.Role == "" {
@@ -191,14 +226,16 @@ func (s *Service) CreateUser(ctx context.Context, p Principal, req CreateUserReq
 	if err := validateQuota(req.Quota); err != nil {
 		return nil, err
 	}
-	hash, err := HashPassword(req.Password)
-	if err != nil {
-		return nil, err
+	hash := ""
+	if req.Password != "" {
+		if hash, err = HashPassword(req.Password); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := s.store.GetUserByUsername(ctx, req.Username); err == nil {
 		return nil, model.Errf(model.CodeConflict, "username already exists")
 	}
-	u := &store.User{ID: uuid.NewString(), Username: req.Username, PasswordHash: hash, Role: req.Role, Quota: req.Quota}
+	u := &store.User{ID: uuid.NewString(), Username: req.Username, PasswordHash: hash, Role: req.Role, Quota: req.Quota, Email: email}
 	if err := s.store.CreateUser(ctx, u); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			return nil, model.Errf(model.CodeConflict, "username already exists")
@@ -214,6 +251,7 @@ type UpdateUserRequest struct {
 	Password *string      `json:"password"`
 	Role     *string      `json:"role"`
 	Quota    *model.Quota `json:"quota"`
+	Email    *string      `json:"email"`
 }
 
 // UpdateUser changes password, role or quota (admin).
@@ -246,6 +284,11 @@ func (s *Service) UpdateUser(ctx context.Context, p Principal, id string, req Up
 			return nil, err
 		}
 		u.Quota = *req.Quota
+	}
+	if req.Email != nil {
+		if u.Email, err = normalizeEmail(*req.Email); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.store.UpdateUser(ctx, u); err != nil {
 		return nil, err
@@ -391,6 +434,9 @@ func parseADBKey(line string) (string, error) {
 
 // ChangePassword changes the caller's password and ends their other sessions.
 func (s *Service) ChangePassword(ctx context.Context, p Principal, current, next, keepSessionHash string) error {
+	if !p.User.HasPassword() {
+		return model.Errf(model.CodeConflict, "you sign in with single sign-on and have no password; an admin can set one")
+	}
 	if !CheckPassword(p.User.PasswordHash, current) {
 		return model.Errf(model.CodeValidation, "current password is wrong")
 	}
@@ -426,7 +472,9 @@ func (s *Service) EnsureAdmin(ctx context.Context, username, password string) (b
 
 // Settings returns the current settings.
 func (s *Service) Settings(ctx context.Context) (model.Settings, error) {
-	return s.store.GetSettings(ctx)
+	st, err := s.store.GetSettings(ctx)
+	st.NewUserQuota = st.NewUserQuota.Normalize()
+	return st, err
 }
 
 // UpdateSettings validates and stores settings (admin).
@@ -434,6 +482,11 @@ func (s *Service) UpdateSettings(ctx context.Context, p Principal, st model.Sett
 	if err := st.Validate(); err != nil {
 		return st, err
 	}
+	if err := validateQuota(st.NewUserQuota); err != nil {
+		return st, model.Errf(model.CodeValidation, "new_user_quota: %v", err)
+	}
+	st.NewUserQuota = st.NewUserQuota.Normalize()
+	defer s.refreshNotifySettings(ctx)
 	if err := s.store.PutSettings(ctx, st); err != nil {
 		return st, err
 	}

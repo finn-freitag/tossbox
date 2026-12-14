@@ -100,9 +100,12 @@ type env struct {
 	ca       *pki.CA
 	gw       *fakeGateway
 	svc      *core.Service
+	store    *store.Store
 }
 
-func setup(t *testing.T) *env {
+// setup starts the dashboard against a fresh database; opts may adjust the
+// configuration and service dependencies.
+func setup(t *testing.T, opts ...func(*config.Config, *core.Deps)) *env {
 	dbURL := testDB(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -144,7 +147,11 @@ func setup(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := core.New(core.Deps{Config: cfg, Store: st, Catalog: cat, Box: box, Events: events.NewBroker(), CA: ca, Log: log, Artifacts: blobs})
+	deps := core.Deps{Config: cfg, Store: st, Catalog: cat, Box: box, Events: events.NewBroker(), CA: ca, Log: log, Artifacts: blobs}
+	for _, o := range opts {
+		o(cfg, &deps)
+	}
+	svc := core.New(deps)
 	if _, err := svc.EnsureAdmin(ctx, "admin", "adminpass"); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +172,7 @@ func setup(t *testing.T) *env {
 	srv := httptest.NewServer(api.New(svc, nil, log).Handler())
 	t.Cleanup(srv.Close)
 	jar, _ := cookiejar.New(nil)
-	return &env{t: t, api: srv, client: &http.Client{Jar: jar}, grpcAddr: ln.Addr().String(), ca: ca, gw: gw, svc: svc}
+	return &env{t: t, api: srv, client: &http.Client{Jar: jar}, grpcAddr: ln.Addr().String(), ca: ca, gw: gw, svc: svc, store: st}
 }
 
 // do performs an API request with the session cookie and CSRF header.

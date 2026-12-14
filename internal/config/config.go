@@ -70,6 +70,12 @@ type Config struct {
 	ArtifactMaxBytes int64
 	// ArtifactTokenTTL is the lifetime of upload/download tokens for agents.
 	ArtifactTokenTTL time.Duration
+	// SMTP for email notifications, OIDC for single sign-on.
+	SMTP SMTP
+	OIDC OIDC
+	// DisablePasswordLogin turns the local username/password login off
+	// (TOSSBOX_PASSWORD_LOGIN=false); API tokens keep working.
+	DisablePasswordLogin bool
 
 	SessionTTL    time.Duration
 	SecureCookies bool
@@ -162,6 +168,9 @@ func Load() (*Config, error) {
 			p = netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen())
 		}
 		c.TrustedProxies = append(c.TrustedProxies, p.Masked())
+	}
+	if err := c.loadAccounts(); err != nil {
+		return nil, err
 	}
 	return c, nil
 }

@@ -160,7 +160,10 @@ func (s *Service) pickMoveTarget(ctx context.Context, d *store.Device, src model
 // MoveDevice moves a device to another node (admin). target "" lets the
 // scheduler choose.
 func (s *Service) MoveDevice(ctx context.Context, p Principal, id, target string) (*MoveView, error) {
-	d, err := s.GetDevice(ctx, p, id)
+	if !p.IsAdmin() {
+		return nil, model.Errf(model.CodeForbidden, "only administrators can move devices")
+	}
+	d, _, err := s.AuthorizeDevice(ctx, p, id, RoleOwner)
 	if err != nil {
 		return nil, err
 	}
@@ -335,7 +338,7 @@ func (s *Service) cutoverMove(ctx context.Context, m *store.Move, d *store.Devic
 	s.publishNode(ctx, m.SourceNodeID)
 	s.publishNode(ctx, m.TargetNodeID)
 	s.store.Audit(ctx, "", "device.moved", d.ID, map[string]any{"hostname": d.Hostname, "from": m.SourceNodeID, "to": m.TargetNodeID})
-	s.events.MoveFinished(d.OwnerID, events.Failure{DeviceID: d.ID, DeviceName: d.Name, ID: m.ID})
+	s.events.MoveFinished(s.deviceAudience(ctx, d, RoleViewer), events.Failure{DeviceID: d.ID, DeviceName: d.Name, ID: m.ID})
 }
 
 func (s *Service) rollbackMove(ctx context.Context, m *store.Move, d *store.Device, state, msg string) {
@@ -358,7 +361,7 @@ func (s *Service) rollbackMove(ctx context.Context, m *store.Move, d *store.Devi
 	}
 	s.store.Audit(ctx, "", "device.move_"+state, m.DeviceID, map[string]any{"reason": msg})
 	if state == store.MoveFailed {
-		s.events.MoveFailed(d.OwnerID, events.Failure{DeviceID: d.ID, DeviceName: d.Name, ID: m.ID, Error: msg})
+		s.events.MoveFailed(s.deviceAudience(ctx, d, RoleViewer), events.Failure{DeviceID: d.ID, DeviceName: d.Name, ID: m.ID, Error: msg})
 	}
 }
 

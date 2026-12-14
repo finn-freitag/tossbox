@@ -15,6 +15,8 @@ import (
 	"time"
 
 	agentv1 "github.com/finn-freitag/tb-proto/gen/agent/v1"
+	"github.com/finn-freitag/tossbox/internal/config"
+	"github.com/finn-freitag/tossbox/internal/core"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -148,7 +150,10 @@ func download(a *agent, id, token string, offset int64) (*agentv1.DownloadHeader
 func code(err error) codes.Code { return status.Code(err) }
 
 func TestArtifactsBackupsTemplatesResizeMove(t *testing.T) {
-	e := setup(t)
+	e := setup(t, func(_ *config.Config, d *core.Deps) { d.NotifyRetryDelays = []time.Duration{} })
+	nctx, ncancel := context.WithCancel(context.Background())
+	t.Cleanup(ncancel)
+	e.svc.Notifier().Start(nctx)
 	if code := e.do("POST", "/api/auth/login", map[string]string{"username": "admin", "password": "adminpass"}, nil); code != 200 {
 		t.Fatal("login")
 	}
@@ -194,7 +199,9 @@ func TestArtifactsBackupsTemplatesResizeMove(t *testing.T) {
 	payload := make([]byte, 2<<20+123)
 	rand.Read(payload)
 	info := &agentv1.ArtifactInfo{Kind: agentv1.ArtifactKind_ARTIFACT_KIND_BACKUP, Driver: "libvirt", Arch: "x86_64", Format: "tar",
-		Compression: "zstd", MinStorageGb: 20, CreatedUnix: time.Now().Unix()}
+		Compression: "zstd", MinStorageGb: 20, CreatedUnix: time.Now().Unix(),
+		// libvirt boot metadata: must come back as template params.
+		Params: map[string]string{"firmware": "uefi-secureboot", "tpm": "2.0", "machine": "q35", "disk_bus": "sata"}}
 
 	// Wrong token, other node, wrong kind, wrong driver, bad sha256.
 	if _, err := upload(agA, aid, tgt.GetUploadToken()+"x", info, payload, ""); code(err) != codes.Unauthenticated {
@@ -259,13 +266,59 @@ func TestArtifactsBackupsTemplatesResizeMove(t *testing.T) {
 		t.Fatalf("ranged download: %d %d", resp.StatusCode, len(got))
 	}
 
-	// Another user can't see or download it.
-	e.do("POST", "/api/users", map[string]any{"username": "eve", "password": "evepassword1"}, nil)
-	eve := newClient()
-	e.doWith(eve, "POST", "/api/auth/login", map[string]string{"username": "eve", "password": "evepassword1"}, nil, nil)
+	// Another user can't see or download it, not even as a manager of the
+	// device: off-node backups belong to the device's owner.
+	eveU := e.newUser("eve", nil, nil)
+	eve := eveU.c
 	if c := e.doWith(eve, "GET", "/api/backups/"+aid+"/download", nil, nil, nil); c != 404 {
 		t.Fatalf("eve download: %d", c)
 	}
+	if c := e.do("POST", "/api/devices/"+dev.ID+"/shares", map[string]string{"username": "eve", "role": "manager"}, nil); c != 200 {
+		t.Fatalf("share: %d", c)
+	}
+	for _, r := range []struct{ method, path string }{
+		{"GET", "/api/backups/" + aid}, {"GET", "/api/backups/" + aid + "/download"}, {"POST", "/api/backups/" + aid + "/restore"},
+		{"PATCH", "/api/backups/" + aid}, {"DELETE", "/api/backups/" + aid},
+	} {
+		if c := eveU.do(r.method, r.path, map[string]any{"name": "x"}, nil); c != 404 {
+			t.Fatalf("manager %s %s: %d", r.method, r.path, c)
+		}
+	}
+	var eveList []any
+	if eveU.do("GET", "/api/backups", nil, &eveList); len(eveList) != 0 {
+		t.Fatalf("manager sees the owner's off-node backups: %v", eveList)
+	}
+	// Managers may store backups off the node (passes authorization: 409
+	// because it is already stored), but not resize, save as template or move.
+	if c := eveU.do("POST", "/api/devices/"+dev.ID+"/backups/"+bid+"/export", nil, nil); c != 409 {
+		t.Fatalf("manager export: %d", c)
+	}
+	for _, r := range []struct {
+		path string
+		body any
+	}{{"/resize", map[string]any{"storage_gb": 40}}, {"/save-as-template", map[string]any{"name": "x"}}, {"/move", map[string]any{}}} {
+		if c := eveU.do("POST", "/api/devices/"+dev.ID+r.path, r.body, nil); c != 403 {
+			t.Fatalf("manager %s: %d", r.path, c)
+		}
+	}
+	var eveView struct {
+		Access       string
+		ImageCapture bool `json:"image_capture"`
+		Resize       struct{ Capabilities struct{ Disk bool } }
+		Backups      struct {
+			ExportSupported bool `json:"export_supported"`
+		}
+	}
+	if eveU.do("GET", "/api/devices/"+dev.ID, nil, &eveView); eveView.Access != "manager" || eveView.ImageCapture || eveView.Resize.Capabilities.Disk || !eveView.Backups.ExportSupported {
+		t.Fatalf("manager view: %+v", eveView)
+	}
+	// Eve follows the device: move notifications by SSE and webhook.
+	sink := &hookSink{}
+	if c := eveU.do("POST", "/api/me/notification-channels", map[string]any{"name": "hook", "type": "webhook",
+		"config": map[string]string{"url": httptestServer(t, sink)}}, nil); c != 201 {
+		t.Fatalf("channel: %d", c)
+	}
+	eveEvents := eveU.sse(t)
 
 	// ---------------------------------------------------------------- restore into a new device
 	var restored struct {
@@ -277,6 +330,9 @@ func TestArtifactsBackupsTemplatesResizeMove(t *testing.T) {
 	}
 	rsp := agB.waitApply("restore spec", func(s *agentv1.DeviceSpec) bool { return s.GetDeviceId() == restored.ID })
 	src := rsp.GetRestore().GetArtifact()
+	if tp := rsp.GetTemplate().GetParams(); tp["firmware"] != "efi" || tp["secure_boot"] != "true" || tp["tpm"] != "true" || tp["disk_bus"] != "sata" {
+		t.Fatalf("restored boot params: %v", tp)
+	}
 	if rsp.GetRestore().GetRevision() != 1 || src.GetArtifactId() != aid || src.GetDownloadToken() == "" || rsp.GetServices()[0].GetPassword() != dev.Services[0].Password {
 		t.Fatalf("restore spec: %v", rsp)
 	}
@@ -368,7 +424,8 @@ func TestArtifactsBackupsTemplatesResizeMove(t *testing.T) {
 	}
 	img := []byte("qcow2 image bytes")
 	if _, err := upload(agA, capt.GetTarget().GetArtifactId(), capt.GetTarget().GetUploadToken(),
-		&agentv1.ArtifactInfo{Kind: agentv1.ArtifactKind_ARTIFACT_KIND_IMAGE, Driver: "libvirt", Arch: "x86_64", Format: "qcow2", MinStorageGb: 30, Generalized: true}, img, ""); err != nil {
+		&agentv1.ArtifactInfo{Kind: agentv1.ArtifactKind_ARTIFACT_KIND_IMAGE, Driver: "libvirt", Arch: "x86_64", Format: "qcow2", MinStorageGb: 30, Generalized: true,
+			Params: map[string]string{"firmware": "uefi", "machine": "q35"}}, img, ""); err != nil {
 		t.Fatalf("image upload: %v", err)
 	}
 	agA.waitApply("capture removed", func(s *agentv1.DeviceSpec) bool { return s.GetDeviceId() == dev.ID && len(s.GetImageCaptures()) == 0 })
@@ -391,6 +448,9 @@ func TestArtifactsBackupsTemplatesResizeMove(t *testing.T) {
 		t.Fatalf("create from template: %d", c)
 	}
 	tsp := agB.waitApply("template device", func(s *agentv1.DeviceSpec) bool { return s.GetDeviceId() == fromTpl.ID })
+	if tp := tsp.GetTemplate().GetParams(); tp["firmware"] != "efi" || tp["secure_boot"] != "false" || tp["tpm"] != "false" {
+		t.Fatalf("template boot params: %v", tp)
+	}
 	im := tsp.GetTemplate().GetImage()
 	if im.GetUrl() != "artifact:"+capt.GetTarget().GetArtifactId() || im.GetDownloadToken() == "" || im.GetFormat() != "qcow2" || tsp.GetResources().GetStorageGb() < 30 {
 		t.Fatalf("template image spec: %v", tsp)
@@ -440,6 +500,10 @@ func TestArtifactsBackupsTemplatesResizeMove(t *testing.T) {
 		Move    *struct{ State string }
 		Backups struct{ Items []any }
 	}
+	if ev := eveEvents.next(t, "move_finished"); !strings.Contains(ev, dev.ID) {
+		t.Fatalf("move_finished: %s", ev)
+	}
+	eventually(t, "device.moved webhook", func() bool { return sink.count("device.moved") == 1 })
 	e.do("GET", "/api/devices/"+dev.ID, nil, &moved)
 	if moved.Node.ID != nodeB || moved.Move != nil || len(moved.Backups.Items) != 0 {
 		t.Fatalf("after move: %+v", moved)
@@ -465,6 +529,10 @@ func TestArtifactsBackupsTemplatesResizeMove(t *testing.T) {
 	agB.waitApply("rolled back", func(s *agentv1.DeviceSpec) bool {
 		return s.GetDeviceId() == dev.ID && len(s.GetBackups()) == 0 && s.GetPower() == agentv1.PowerState_POWER_STATE_RUNNING
 	})
+	if ev := eveEvents.next(t, "move_failed"); !strings.Contains(ev, "disk full") {
+		t.Fatalf("move_failed: %s", ev)
+	}
+	eventually(t, "device.move_failed webhook", func() bool { return sink.count("device.move_failed") == 1 })
 	var mvs []struct{ State, Error string }
 	e.do("GET", "/api/moves", nil, &mvs)
 	if len(mvs) < 2 || mvs[0].State != "failed" || !strings.Contains(mvs[0].Error, "disk full") {

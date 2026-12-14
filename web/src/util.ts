@@ -91,3 +91,10 @@ export const serviceLabel: Record<string, string> = {
   http: 'HTTP',
   https: 'HTTPS',
 }
+
+const accessRank: Record<string, number> = { viewer: 1, user: 2, manager: 3, owner: 4, admin: 4 }
+
+/** Whether the caller's access to a device includes a role (missing access = owner). */
+export function can(device: { access?: string }, need: 'viewer' | 'user' | 'manager' | 'owner'): boolean {
+  return (accessRank[device.access ?? 'owner'] ?? 0) >= accessRank[need]
+}

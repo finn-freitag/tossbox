@@ -22,16 +22,25 @@ No auth.
   "version": "0.1.0",
   "base_domain": "servers.finnfreitag.com",
   "guacamole_enabled": true,
-  "setup_required": false
+  "setup_required": false,
+  "password_login": true,
+  "oidc": { "enabled": true, "button_label": "Sign in with SSO" }
 }
 ```
+`password_login: false` = only single sign-on (`TOSSBOX_PASSWORD_LOGIN=false`); `oidc.enabled` = show the SSO button.
 
 ---
 
 ## Auth and profile
 
 ### `POST /api/auth/login`
-`{"username": "admin", "password": "..."}` → `200` user object (see `GET /api/auth/me`) and sets the cookie. `401` on bad credentials.
+`{"username": "admin", "password": "..."}` → `200` user object (see `GET /api/auth/me`) and sets the cookie. `401` on bad credentials, `403` if password login is disabled.
+
+### `GET /api/auth/oidc/login?redirect=/path`
+Browser navigation (not XHR): starts single sign-on (OpenID Connect authorization code flow with PKCE S256, `state` and `nonce`) and redirects to the identity provider. `redirect` is a local path to return to (default `/`). `404` if single sign-on is not configured.
+
+### `GET /api/auth/oidc/callback`
+The provider redirects here (`TOSSBOX_OIDC_REDIRECT_URL`, default `TOSSBOX_PUBLIC_URL/api/auth/oidc/callback`). On success it sets the session cookie and redirects to the `redirect` path; on errors to `/login?sso_error=<message>`. The login maps to a user by (issuer, `sub`); a first login is linked to the one local user whose `email` equals the provider's **verified** email (`TOSSBOX_OIDC_LINK_BY_EMAIL`, never by an unverified address, never to a user who already has another identity of the same provider) or creates a new user with the settings' `new_user_quota` (`TOSSBOX_OIDC_AUTO_CREATE`). See the README for configuration.
 
 ### `POST /api/auth/logout`
 → `204`.
@@ -53,6 +62,8 @@ No auth.
 - `measured`: `{running_devices, memory_used_mb, storage_used_mb, cpu_cores}`, what the caller's devices actually use right now (`usage` is what they reserve).
 - `remaining`: quota minus usage per limit (`machines`, `vcpus`, `ram_mb`, `storage_gb`, `phones`, `gpus`), `-1` = unlimited.
 
+User objects also have `email` (set by admins or taken from a verified SSO claim), `has_password` (can log in with a local password; users created by single sign-on have none) and `sso` (has a linked single sign-on identity).
+
 ### `GET /api/openapi.json`
 OpenAPI 3.1 description of this API (no authentication), meant for clients and AI assistants.
 
@@ -63,7 +74,7 @@ OpenAPI 3.1 description of this API (no authentication), meant for clients and A
 `{"adb_keys": ["QAAAA... you@laptop"]}` → updated user. adb public keys (content of `~/.android/adbkey.pub`), copied to every new Android device of the user. Devices with adb authentication only accept these keys.
 
 ### `POST /api/me/password`
-`{"current_password": "...", "new_password": "..."}` → `204`.
+`{"current_password": "...", "new_password": "..."}` → `204`. `409 conflict` for users without a local password (single sign-on users; an admin can set one).
 
 ### `GET /api/me/tokens`
 `[{"id": "uuid", "name": "gitlab-ci", "created_at": "...", "last_used_at": null, "expires_at": null}]`
@@ -247,12 +258,17 @@ Everything the create-device form needs in one call.
     "pending": false, "restart_pending": false, "error": ""
   },
   "move": null,
-  "image_capture": true
+  "image_capture": true,
+  "access": "owner",
+  "shared": false,
+  "shares": [ { "user_id": "uuid", "username": "bob", "role": "manager", "created_at": "..." } ],
+  "max_ttl_hours": 72
 }
 ```
+- `access`: the caller's role on the device: `owner`, `admin` (an admin on someone else's device), `manager`, `user` or `viewer` (see [Device access](#device-access)). `shared`: the device belongs to someone else and is shared with the caller. `shares`: only for the owner and admins. `max_ttl_hours`: the owner's TTL limit (`0` = none), the limit for `POST .../extend`.
 - `power`: desired power, `"running" | "stopped"` (the on/off switch).
 - `state`: actual state reported by the node: `pending | provisioning | running | stopping | stopped | destroying | destroyed | failed`. `"offline"` when the node is disconnected.
-- `services[].password`: plaintext (decrypted for the owner and admins only). License user keys are never returned.
+- `services[].password`: plaintext (for the owner, admins and share recipients with role `user` or `manager`). Viewers get services without `username`, `password` and `connect`, and no `internal_ip`, `allowlist`, `params` or backup items. License user keys are never returned.
 - `backups`: backups of the device, stored on its node (oldest first). `supported` = the node's driver can create and restore backups (libvirt, docker-qemu, lxc, android/redroid). Item `state`: `pending` (requested, the node hasn't started it; stays pending while the node is offline) → `creating` (`message` shows progress) → `ready`, or `failed` (`error`). `captured_at` = when the device state was saved. `scheduled` = made by the schedule. `restore.pending` = a restore of `restore.backup_id` was requested and the node hasn't finished it; `restore.error` = why the last restore failed.
 - `backups.items[].export`: the backup's off-node copy in the dashboard's artifact storage, `null` if it only exists on the node: `{"artifact_id", "state": "pending" | "ready" | "failed", "message", "error", "done_bytes", "total_bytes", "size_bytes"}`. `pending` covers waiting and uploading (`message` e.g. "Uploading (42%)"). `export_supported` = the node's driver can export backups (`backup_artifacts`) and storage is configured. `export_policy` is the admin setting (see Settings). `schedule.export` = scheduled backups are exported too. For a device created from an off-node backup, `restore.backup_id` is the off-node backup's id while the restore is pending.
 - `resize`: `capabilities` of the device's driver on its node; `applied` = what the device has right now as reported by the node (`null` = not reported yet; `resources` is what was requested); `pending` = the requested resources are applied at the next stop; `restart_pending` = the dashboard stops and starts the device to apply them; `error` = why they aren't (fully) applied.
@@ -261,7 +277,7 @@ Everything the create-device form needs in one call.
 - `password_reset`: `supported` = `POST .../reset-password` works for this device (its node's driver can change passwords of running devices). `pending` = the shown password isn't active in the device yet; the node applies it once the device runs. `error` = why applying it failed (the node keeps retrying).
 
 ### `GET /api/devices`
-Own devices; admins get all devices, and can filter with `?owner=<user id>` or `?all=false`. → `[Device]`.
+Own devices and devices shared with the caller (`shared: true`); admins get all devices, and can filter with `?owner=<user id>` or `?all=false`. → `[Device]`.
 
 ### `POST /api/devices`
 ```json
@@ -300,12 +316,37 @@ Own devices; admins get all devices, and can filter with `?owner=<user id>` or `
 → Device.
 
 ### `PATCH /api/devices/{id}`
-Any subset of `{"power": "stopped", "name": "...", "ttl_hours": 48, "allowlist": [...]}` → Device. (`name` changes only the display name; the hostname is fixed.)
+Any subset of `{"power": "stopped", "name": "...", "ttl_hours": 48, "allowlist": [...]}` → Device. (`name` changes only the display name; the hostname is fixed.) Needs `user` access for `power`, `manager` for `name` and `allowlist`, the owner (or an admin) for `ttl_hours`.
+
+### `POST /api/devices/{id}/extend`
+`{"hours": 1}` → Device. Postpones the expiry: `ttl_hours += hours` (`expires_at = created_at + ttl_hours`). Needs `manager` access. `409` if the device doesn't expire, `422 quota_exceeded` if the result exceeds the owner's `max_ttl_hours` (admins may exceed it), `400` for hours outside 1–720.
+
+### Device access
+Owners and admins can share a device with other users. Roles include the rights of the ones above them:
+
+| Role | May |
+|---|---|
+| `viewer` | see the device and its status (no credentials, connection details, IPs, params or backups) |
+| `user` | + credentials and connection info, RDP/SSH files, Guacamole console, power on/off |
+| `manager` | + extend, rename, IP allowlist, backups (create, restore, delete, schedule), reset password |
+| owner / admin | + delete, share, set `ttl_hours` freely |
+
+Users without access get `404`, users with a lower role `403 forbidden`. Shared devices count against the owner's quota only.
+
+### `GET /api/devices/{id}/shares`
+Owner and admins → `[{"user_id", "username", "role", "created_at"}]`.
+
+### `POST /api/devices/{id}/shares`
+Owner and admins: `{"username": "bob", "role": "viewer|user|manager"}` creates the share or changes its role → the device's shares. `404` unknown user, `400` the owner, at most 50 shares per device.
+
+### `DELETE /api/devices/{id}/shares/{user_id}`
+Owner and admins remove any share; a recipient may remove their own (leave the device) → `204`.
 
 ### `DELETE /api/devices/{id}`
 → `202` (the device moves to `destroying`; it disappears from lists once the node reports `destroyed`, or immediately if the node was never assigned).
 
 ### `GET /api/devices/{id}/rdp`
+Needs `user` access (like `ssh-config` and `guacamole`; `reset-password` and the backup endpoints need `manager`, `DELETE` the owner).
 → `.rdp` file download (`Content-Type: application/x-rdp`), full address + username.
 
 ### `GET /api/devices/{id}/ssh-config`
@@ -478,11 +519,79 @@ Same as `GET /api/auth/me` plus `"created_at"`.
 
 ### `GET /api/users` → `[User]`
 ### `POST /api/users`
-`{"username": "...", "password": "...", "role": "user", "quota": {...}}` → `201` User.
+`{"username": "...", "password": "...", "role": "user", "quota": {...}, "email": "..."}` → `201` User. `email` (optional) links the user's first single sign-on login with that verified address. With single sign-on configured, `password` may be omitted (the user can only log in via SSO).
 ### `PATCH /api/users/{id}`
-Any subset of `{"password": "...", "role": "...", "quota": {...}}` → User.
+Any subset of `{"password": "...", "role": "...", "quota": {...}, "email": "..."}` → User.
 ### `DELETE /api/users/{id}`
 `409` if the user still owns devices, off-node backups or personal templates → `204`.
+
+---
+
+## Notifications
+
+Users get notifications on their own channels; admins can add global channels (e.g. for an ops topic). Event types:
+
+| Event | When |
+|---|---|
+| `device.expiring` | the device expires within the user's lead time (`expiry_lead_minutes`, default 60); once per expiry deadline, again after the TTL was extended |
+| `device.ready` | the device is ready for the first time after creation or a restore |
+| `device.expired` | the TTL ended; the device is being deleted |
+| `device.deleted` | a user deleted the device |
+| `device.failed` | the device entered state `failed` |
+| `backup.created` / `backup.failed` | a backup became ready / failed |
+| `backup.export_failed` | storing a backup off the node failed (owner and managers) |
+| `template.ready` / `template.failed` | "save as template" finished / failed (only the template's owner) |
+| `device.moved` / `device.move_failed` | an admin's move to another node finished / failed and was rolled back (owner, shares and admins) |
+| `node.offline` / `node.online` | admins only: a node has been disconnected for 2 minutes / reconnected after that |
+
+Device events go to the owner and the users the device is shared with. Deliveries are asynchronous, retried 3 times (10 s, 1 min, 5 min); `last_sent_at` and `last_error` of a channel show the outcome. Links (device page, extend) need `TOSSBOX_PUBLIC_URL`.
+
+### Channel object
+```json
+{
+  "id": "uuid", "name": "Phone", "type": "ntfy", "global": false,
+  "config": { "server": "https://ntfy.sh", "topic": "my-tossbox" },
+  "has_secret": true,
+  "events": ["device.expiring", "device.ready"],
+  "enabled": true, "created_at": "...", "last_sent_at": "...", "last_error": ""
+}
+```
+- `type` `webhook`: `config.url` (http/https, no credentials in the URL). The optional `secret` signs each request: header `X-Tossbox-Signature: sha256=<hex HMAC-SHA256(secret, raw body)>`.
+- `type` `ntfy`: `config.server` (default `https://ntfy.sh`) and `config.topic`; the optional `secret` is an ntfy access token (`Authorization: Bearer`). Messages use ntfy's JSON API with a click URL, an "Open" action and, for `device.expiring`, an "Extend 1h" http action (POST of the signed extend link).
+- `type` `email`: `config.address`; needs `TOSSBOX_SMTP_*` on the server. `device.expiring` mails contain the extend link (it opens a confirmation page).
+- Secrets are stored encrypted and never returned (`has_secret`).
+
+### Webhook body
+```json
+{
+  "id": "delivery uuid", "event": "device.expiring", "severity": "warning",
+  "title": "web-1 expires in 59 min", "message": "The device web-1 (web-1) will be deleted in 59 min, at 16:00 UTC. Extend it to keep it.",
+  "time": "...",
+  "device": { "id": "uuid", "name": "web-1", "hostname": "web-1", "owner": "finn", "expires_at": "...", "url": "https://dashboard.example.com/devices/uuid" },
+  "node": null,
+  "actions": { "extend_1h": "https://dashboard.example.com/action/extend?t=..." },
+  "data": { "expires_at": "..." }
+}
+```
+Headers: `X-Tossbox-Event`, `X-Tossbox-Delivery` (stable across retries), `X-Tossbox-Signature` (with a secret). `severity`: `info | warning | error`. Redirects are not followed; any 2xx counts as delivered.
+
+### `GET /api/me/notification-settings`
+→ `{"expiry_lead_minutes": 60, "events": ["device.expiring", ...], "email_available": false, "links_available": true}` (`events`: types the caller may subscribe to; `links_available`: `TOSSBOX_PUBLIC_URL` is set).
+### `PUT /api/me/notification-settings`
+`{"expiry_lead_minutes": 120}` (0 = no expiry warnings, max 10080) → settings.
+### `GET /api/me/notification-channels` → `[Channel]`
+### `POST /api/me/notification-channels`
+`{"name": "...", "type": "webhook|ntfy|email", "config": {...}, "secret": "...", "events": [...], "enabled": true}` → `201` Channel. `events` omitted = all device and backup events. At most 20 channels.
+### `PATCH /api/me/notification-channels/{id}`
+Any subset of `name`, `config`, `secret` (`""` removes it, omitted keeps it), `events`, `enabled` → Channel. The type can't change.
+### `DELETE /api/me/notification-channels/{id}` → `204`
+### `POST /api/me/notification-channels/{id}/test`
+Sends a test message (event `test`) right away → Channel, or `400` with the reason.
+### Global channels (admin)
+`GET/POST /api/notification-channels`, `PATCH/DELETE /api/notification-channels/{id}`, `POST /api/notification-channels/{id}/test`: the same for global channels, which get every event they subscribe to (all devices, plus `node.offline` / `node.online`), without extend links.
+
+### One-click extend links
+`/action/extend?t=<token>` (outside `/api`, no session needed). `GET` shows a confirmation page (no side effects, safe for link previews); `POST` (form field or query `t`) extends the device by one hour and shows the result. The token is an HMAC-signed, URL-safe string naming one action (`extend`), one device, one user and the device's expiry when it was issued. It works only while that user still has `manager` access, until the device expires (at most 48 h) and only once: after the extension the expiry differs, so the link answers `409`. Invalid or expired tokens → `401`.
 
 ---
 
@@ -504,10 +613,14 @@ Any subset of `{"password": "...", "role": "...", "quota": {...}}` → User.
   "public_vnc_allowed": true,
   "public_adb_allowed": false,
   "backup_export": "optional",
-  "orphan_backup_retention_days": 0
+  "orphan_backup_retention_days": 0,
+  "notify_block_private_targets": false,
+  "new_user_quota": { ...Quota }
 }
 ```
-`backup_export`: off-node copies of backups are `optional` (users choose, off by default), `default` (on unless users turn them off) or `forced`. `orphan_backup_retention_days`: off-node backups of deleted devices are deleted that many days after the device (`0` = kept until deleted).
+- `backup_export`: off-node copies of backups are `optional` (users choose, off by default), `default` (on unless users turn them off) or `forced`. `orphan_backup_retention_days`: off-node backups of deleted devices are deleted that many days after the device (`0` = kept until deleted).
+- `notify_block_private_targets`: refuse webhook/ntfy deliveries to loopback and private addresses (RFC 1918, ULA, CGNAT), checked on the resolved address when connecting. Link-local addresses (cloud metadata) are always refused.
+- `new_user_quota`: quota of users created on their first single sign-on login.
 ### `PUT /api/settings`
 Full or partial object → settings. `password_length` must be ≥ 20.
 
@@ -516,4 +629,4 @@ Full or partial object → settings. `password_length` must be ≥ 20.
 ## Server-sent events
 
 ### `GET /api/events`
-`text/event-stream`. Events: `device` (data: Device JSON), `device_deleted` (data: `{"id": "..."}`), `node` (data: Node JSON, admin only), and failure notices for the device owner (and admins) with data `{"device_id", "device_name", "id", "error"}`: `backup_failed`, `export_failed`, `capture_failed`, `move_failed`, plus `move_finished`. The UI uses this to update lists live; it re-fetches on reconnect.
+`text/event-stream`. Events: `device` (data: Device JSON, adapted to the receiver's access), `device_deleted` (data: `{"id": "..."}`; also sent to a recipient whose share was removed), `node` (data: Node JSON, admin only), and failure notices with data `{"device_id", "device_name", "id", "error"}`: `backup_failed`, `export_failed`, `capture_failed` (to the device owner, managers it is shared with and admins; `capture_failed` only to the template's owner), `move_failed` and `move_finished` (to the owner, everyone it is shared with and admins). The UI uses this to update lists live; it re-fetches on reconnect.

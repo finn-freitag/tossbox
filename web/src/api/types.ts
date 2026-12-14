@@ -30,6 +30,9 @@ export interface Info {
   base_domain: string
   guacamole_enabled: boolean
   setup_required: boolean
+  /** false = only single sign-on. */
+  password_login?: boolean
+  oidc?: { enabled: boolean; button_label: string }
 }
 
 export interface Quota {
@@ -73,6 +76,11 @@ export interface User {
   quota: Quota
   usage: Usage
   created_at?: string
+  email?: string
+  /** Can log in with a local password (false for users created by single sign-on). */
+  has_password?: boolean
+  /** Has a linked single sign-on identity. */
+  sso?: boolean
   measured?: { running_devices: number; memory_used_mb: number; storage_used_mb: number; cpu_cores: number }
 }
 
@@ -210,6 +218,57 @@ export interface Device {
   move?: DeviceMove | null
   /** "Save as template" is possible. */
   image_capture?: boolean
+  /** The caller's role on the device. */
+  access?: DeviceAccess
+  /** The device belongs to someone else and is shared with the caller. */
+  shared?: boolean
+  /** Only for the owner and admins. */
+  shares?: DeviceShare[]
+  /** The owner's TTL limit (0 = none). */
+  max_ttl_hours?: number
+}
+
+export type ShareRole = 'viewer' | 'user' | 'manager'
+export type DeviceAccess = 'owner' | 'admin' | ShareRole
+
+export interface DeviceShare {
+  user_id: string
+  username: string
+  role: ShareRole
+  created_at: string
+}
+
+export type ChannelType = 'webhook' | 'ntfy' | 'email'
+
+export interface NotificationChannel {
+  id: string
+  name: string
+  type: ChannelType
+  global: boolean
+  config: Record<string, string>
+  has_secret: boolean
+  events: string[]
+  enabled: boolean
+  created_at: string
+  last_sent_at: string | null
+  last_error: string
+}
+
+export interface ChannelRequest {
+  name?: string
+  type?: ChannelType
+  config?: Record<string, string>
+  /** "" removes the secret, undefined keeps it. */
+  secret?: string
+  events?: string[]
+  enabled?: boolean
+}
+
+export interface NotificationSettings {
+  expiry_lead_minutes: number
+  events: string[]
+  email_available: boolean
+  links_available: boolean
 }
 
 export type BackupState = 'pending' | 'creating' | 'ready' | 'failed'
@@ -343,6 +402,8 @@ export interface Settings {
   backup_export?: BackupExportPolicy
   /** Off-node backups of deleted devices are deleted after this many days (0 = keep). */
   orphan_backup_retention_days?: number
+  notify_block_private_targets?: boolean
+  new_user_quota?: Quota
 }
 
 export interface CreateUserRequest {
@@ -350,12 +411,14 @@ export interface CreateUserRequest {
   password: string
   role: Role
   quota: Quota
+  email?: string
 }
 
 export interface PatchUserRequest {
   password?: string
   role?: Role
   quota?: Quota
+  email?: string
 }
 
 export interface ReloadResult {
