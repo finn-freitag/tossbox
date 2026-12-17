@@ -8,3 +8,5 @@ web/node_modules/
 /tb
 /tb.exe
 /dist/
+/result
+/result-*

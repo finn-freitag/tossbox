@@ -57,3 +57,12 @@ jobs:
           done
       - name: Test the GitHub Action helpers
         run: node --test action/*.test.js
+
+  nix:
+    # Catches a stale vendorHash in flake.nix after go.mod/go.sum changes.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: nix build .#tb --print-build-logs
+      - run: ./result/bin/tb version

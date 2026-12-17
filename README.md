@@ -239,7 +239,7 @@ See [docs/API.md](docs/API.md). Automation uses `Authorization: Bearer tbt_…`.
 
 ## Command line and CI
 
-`tb` is the command-line client for the API ([docs/CLI.md](docs/CLI.md)); binaries for Linux, macOS and Windows are on the releases page.
+`tb` is the command-line client for the API ([docs/CLI.md](docs/CLI.md)); binaries for Linux, macOS and Windows are on the releases page, and it is packaged as a Nix flake (`nix run github:finn-freitag/tossbox -- version`, see [docs/CLI.md](docs/CLI.md#nix--nixos)).
 
 ```bash
 tb login https://servers.example.com

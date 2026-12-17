@@ -22,6 +22,37 @@ chmod +x tb && sudo mv tb /usr/local/bin/
 
 Or build it: `go install github.com/finn-freitag/tossbox/cmd/tb@latest`.
 
+### Nix / NixOS
+
+The repository is a flake that packages `tb` (Linux and macOS, x86_64 and aarch64):
+
+```bash
+nix run github:finn-freitag/tossbox -- version             # try it without installing
+nix profile install github:finn-freitag/tossbox/v0.1.0#tb  # install a tagged release
+```
+
+On NixOS, add the flake as an input and the package to your system packages:
+
+```nix
+# flake.nix
+inputs.tossbox.url = "github:finn-freitag/tossbox";
+
+# configuration.nix (pass `inputs` to your modules via specialArgs)
+environment.systemPackages = [ inputs.tossbox.packages.${pkgs.system}.tb ];
+```
+
+Alternatively use `inputs.tossbox.overlays.default`, which adds `pkgs.tossbox-cli` (also available as `pkgs.tb`).
+Builds from a tag report the commit (`git-<rev>`) in `tb version`; the release binaries report the tag.
+
+#### Updating the Nix package
+
+`flake.nix` pins the Go dependencies with `vendorHash`. Whenever `go.mod` or `go.sum` change, update it
+(CI runs `nix build .#tb` and fails on a stale hash):
+
+1. Set `vendorHash = pkgs.lib.fakeHash;` in `flake.nix`.
+2. Run `nix build .#tb`; the build fails with `specified: sha256-AAAA… got: sha256-…`.
+3. Copy the `got:` hash into `vendorHash` and build again.
+
 ## Logging in
 
 ```bash
