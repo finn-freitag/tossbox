@@ -84,6 +84,12 @@ Nodes with a current tb-agent (protocol v0.9) offer, depending on the driver:
 - **Resize**: change vCPUs, RAM and CPU cap, grow the disk. Changes the driver can't apply live are applied at the next restart, or right away with an automatic restart.
 - **Moving devices and draining nodes** (admins): move a device to another node (same hostname, ports and password; it is stopped meanwhile), or drain a node to move everything that can be moved and see what can't.
 
+## Folders, tags, priorities and RAM accounting
+
+- **Folders and tags:** each user can group devices in named folders (optional colour, default priority, sort order; a device is in at most one) and label them with free-form tags. The device list groups and filters by folder and tag (`tb folder`, `tb mv`, `tb tag`).
+- **Only running devices use RAM.** A node's RAM and CPU are reserved by running devices only; stopped devices still count for storage and for the user's machine and storage quota, while a user's RAM and vCPU quota counts running devices (starting a device checks it again). Starting, creating or resizing a device checks the node's free RAM; admins can allow overallocation per node (**Nodes → Edit → RAM overcommit**, e.g. 1.5 = 150% of the node's RAM limit) or globally (**Settings**). The Nodes page shows RAM allocated vs. limit vs. measured.
+- **Priorities and preemption:** devices have a priority (`low`, `normal` (default), `high`, `critical`), their own or their folder's default. When a node lacks RAM, the dashboard offers to stop running devices with a lower priority (lowest first, then the most recently started); users confirm in the UI or retry with `--preempt` / `"preempt": true`. Users can stop their own lower-priority devices, admins can allow other users' devices (setting `cross_user_preemption`) and can stop anything below `critical`; only admins assign `critical`, which is never stopped automatically. Optional **shedding** stops the lowest-priority device of a node whose host RAM stays above a threshold (default 95%) for 60 s. Preempted devices show "stopped by preemption", send the `device.preempted` notification and are logged. Details: [docs/API.md](docs/API.md#priorities-and-preemption).
+
 ### Artifact storage
 
 The dashboard is the hub for everything kept off the nodes. Agents upload and download over the existing mTLS gRPC connection with short-lived tokens bound to node, artifact and direction. Payloads are stored in one of:
@@ -163,7 +169,7 @@ All configuration uses environment variables (see [.env.example](.env.example)).
 | `TOSSBOX_OIDC_LINK_BY_EMAIL` | `false` | Link a first login to the local user with the same **verified** email (also admins!) |
 | `TOSSBOX_PASSWORD_LOGIN` | `true` | `false` = only single sign-on (API tokens still work) |
 
-Runtime settings such as overcommit, default services, password length, default TTL, public VNC and the off-node backup policy are edited by admins in the UI (**Settings**) and stored in the database.
+Runtime settings such as overcommit, preemption and memory shedding, default services, password length, default TTL, public VNC and the off-node backup policy are edited by admins in the UI (**Settings**) and stored in the database.
 
 ## Security notes
 

@@ -28,6 +28,73 @@
      "code": {
       "type": "string",
       "description": "validation | unauthorized | forbidden | not_found | conflict | quota_exceeded | no_capacity | internal"
+     },
+     "preemption": {
+      "type": "object",
+      "description": "only on 409 no_capacity: the running devices that could be stopped to make room. Retry the same request with preempt=true to stop them.",
+      "properties": {
+       "possible": {
+        "type": "boolean",
+        "description": "stopping the candidates frees enough room"
+       },
+       "node": {
+        "type": "object",
+        "properties": {
+         "id": {
+          "type": "string"
+         },
+         "name": {
+          "type": "string"
+         }
+        }
+       },
+       "candidates": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "id": {
+           "type": "string",
+           "format": "uuid"
+          },
+          "name": {
+           "type": "string"
+          },
+          "hostname": {
+           "type": "string"
+          },
+          "owner": {
+           "type": "object",
+           "properties": {
+            "id": {
+             "type": "string"
+            },
+            "username": {
+             "type": "string"
+            }
+           }
+          },
+          "priority": {
+           "type": "string",
+           "description": "low | normal | high"
+          },
+          "ram_mb": {
+           "type": "integer"
+          },
+          "vcpus": {
+           "type": "integer"
+          },
+          "since": {
+           "type": "string",
+           "format": "date-time"
+          }
+         }
+        }
+       },
+       "freed_ram_mb": {
+        "type": "integer"
+       }
+      }
      }
     },
     "required": [
@@ -140,7 +207,7 @@
       "type": "integer"
      }
     },
-    "description": "Reserved (allocated) resources of the user's devices"
+    "description": "Reserved (allocated) resources of the user's devices vcpus and ram_mb count running devices only; machines and storage_gb count all devices."
    },
    "Remaining": {
     "type": "object",
@@ -738,6 +805,76 @@
      "max_ttl_hours": {
       "type": "integer",
       "description": "the owner's TTL limit (0 = none); extend stops there"
+     },
+     "folder": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "description": "the device's folder; share recipients only get the name",
+      "properties": {
+       "id": {
+        "type": "string",
+        "format": "uuid"
+       },
+       "name": {
+        "type": "string"
+       },
+       "color": {
+        "type": "string"
+       }
+      }
+     },
+     "tags": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "free-form labels: a-z 0-9 space - _ . (max 32 characters, 20 per device)"
+     },
+     "priority": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "own priority: low | normal | high | critical; null = inherited from the folder"
+     },
+     "effective_priority": {
+      "type": "string",
+      "description": "own priority, else the folder's default, else normal"
+     },
+     "preempted": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "description": "set while the device is stopped by preemption",
+      "properties": {
+       "at": {
+        "type": "string",
+        "format": "date-time"
+       },
+       "reason": {
+        "type": "string"
+       }
+      }
+     },
+     "start_pending": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "description": "a start waits for the devices stopped to make room to shut down (power stays stopped meanwhile)",
+      "properties": {
+       "since": {
+        "type": "string",
+        "format": "date-time"
+       },
+       "deadline": {
+        "type": "string",
+        "format": "date-time"
+       }
+      }
      }
     }
    },
@@ -813,6 +950,25 @@
       "type": "object",
       "properties": {},
       "description": "driver params, e.g. backend"
+     },
+     "folder_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "one of the caller's folders"
+     },
+     "tags": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "priority": {
+      "type": "string",
+      "description": "low | normal | high | critical (admins only); omitted = the folder's default, else normal"
+     },
+     "preempt": {
+      "type": "boolean",
+      "description": "if no node has room, stop running devices with a lower priority (otherwise 409 no_capacity lists them); the device then starts once they have stopped"
      }
     },
     "required": [
@@ -838,6 +994,25 @@
       "items": {
        "type": "string"
       }
+     },
+     "tags": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "replaces the tags (manager access)"
+     },
+     "folder_id": {
+      "type": "string",
+      "description": "folder of the owner; empty = none (owner)"
+     },
+     "priority": {
+      "type": "string",
+      "description": "low | normal | high | critical (admins only); empty = inherit from the folder (owner)"
+     },
+     "preempt": {
+      "type": "boolean",
+      "description": "with power=running: stop running devices with a lower priority if the node lacks RAM"
      }
     }
    },
@@ -1356,7 +1531,7 @@
       "items": {
        "type": "string"
       },
-      "description": "device.expiring | device.ready | device.expired | device.deleted | device.failed | backup.created | backup.failed | backup.export_failed | template.ready | template.failed | device.moved | device.move_failed | node.offline | node.online (node.* for admins)"
+      "description": "device.expiring | device.ready | device.expired | device.deleted | device.failed | backup.created | backup.failed | backup.export_failed | template.ready | template.failed | device.moved | device.move_failed | device.preempted | device.start_failed | node.offline | node.online (node.* for admins)"
      },
      "enabled": {
       "type": "boolean"
@@ -1430,6 +1605,48 @@
      "links_available": {
       "type": "boolean",
       "readOnly": true
+     }
+    }
+   },
+   "Folder": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "owner": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "username": {
+        "type": "string"
+       }
+      }
+     },
+     "name": {
+      "type": "string",
+      "description": "unique per user (case-insensitive), max 64 characters"
+     },
+     "color": {
+      "type": "string",
+      "description": "#rrggbb or empty"
+     },
+     "priority": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "default priority of the folder's devices: low | normal | high | critical (admins); null = none"
+     },
+     "sort_order": {
+      "type": "integer"
+     },
+     "devices": {
+      "type": "integer",
+      "description": "devices in the folder"
      }
     }
    }
@@ -1826,7 +2043,27 @@
        }
       }
      }
-    }
+    },
+    "parameters": [
+     {
+      "name": "folder",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "folder id or name (case-insensitive); 'none' or empty = devices in no folder"
+     },
+     {
+      "name": "tag",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "only devices with this tag; repeat for several (all must match)"
+     }
+    ]
    },
    "post": {
     "summary": "Create a device",
@@ -1902,7 +2139,7 @@
     }
    },
    "patch": {
-    "summary": "Power on/off, rename, change TTL or allowlist (power: user access; name/allowlist: manager; ttl_hours: owner or admin)",
+    "summary": "Power on/off, rename, change TTL, allowlist, tags, folder or priority (power: user access; name/allowlist/tags: manager; ttl_hours/folder_id/priority: owner or admin). Powering on re-checks quota and node RAM: 409 no_capacity with preemption candidates, retry with preempt=true",
     "parameters": [
      {
       "name": "id",
@@ -2447,7 +2684,7 @@
   },
   "/api/settings": {
    "get": {
-    "summary": "Admin: settings",
+    "summary": "Admin: settings (includes cross_user_preemption, memory_shedding and memory_shed_threshold_percent for preemption; ram_overcommit_ratio is the default RAM overcommit of nodes without their own)",
     "responses": {
      "200": {
       "description": "Settings",
@@ -4020,6 +4257,304 @@
     "responses": {
      "302": {
       "description": "Redirect"
+     }
+    }
+   }
+  },
+  "/api/folders": {
+   "get": {
+    "summary": "Your folders in display order (admins: ?owner=<user id> or ?all=true)",
+    "parameters": [
+     {
+      "name": "owner",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "all",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Folders",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/Folder"
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "summary": "Create a folder (409 if the name exists, 403 for priority critical unless admin)",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "color": {
+          "type": "string"
+         },
+         "priority": {
+          "type": "string",
+          "description": "low | normal | high | critical (admins); empty = none"
+         },
+         "sort_order": {
+          "type": "integer"
+         },
+         "owner": {
+          "type": "string",
+          "description": "admins: create the folder for this user id"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Folder",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Folder"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/folders/{id}": {
+   "get": {
+    "summary": "One folder (owner or admin)",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Folder",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Folder"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "patch": {
+    "summary": "Change name, colour, default priority or sort order",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "color": {
+          "type": "string"
+         },
+         "priority": {
+          "type": "string",
+          "description": "low | normal | high | critical (admins); empty = none"
+         },
+         "sort_order": {
+          "type": "integer"
+         },
+         "owner": {
+          "type": "string",
+          "description": "admins: create the folder for this user id"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Folder",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Folder"
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "summary": "Delete a folder; its devices stay, unfiled",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Deleted"
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/nodes/{id}": {
+   "patch": {
+    "summary": "Admin: change name, address or the node's own RAM overcommit ratio",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "address": {
+          "type": "string"
+         },
+         "ram_overcommit": {
+          "type": [
+           "number",
+           "null"
+          ],
+          "description": "ratio of the node's RAM limit that running devices may reserve, 1 (none) to 8; null = the global setting. Only running devices count for RAM."
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Node",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {}
+        }
+       }
+      }
+     },
+     "default": {
+      "description": "Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
      }
     }
    }

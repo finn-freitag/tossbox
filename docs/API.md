@@ -112,6 +112,7 @@ OpenAPI 3.1 description of this API (no authentication), meant for clients and A
 ```json
 { "machines": 2, "vcpus": 6, "ram_mb": 12288, "storage_gb": 214, "phones": 0, "gpus": 0 }
 ```
+Only **running** devices count for `vcpus` and `ram_mb` (devices that are on, restarting, or waiting to start after a preemption), so users can keep stopped machines without using up their RAM and vCPU quota. `machines` and `storage_gb` count every device. **Starting** a stopped device checks the owner's `max_vcpus` / `max_ram_mb` again (`422 quota_exceeded`). Devices created with `power: "stopped"` add no vCPUs or RAM either.
 
 ### Resources
 ```json
@@ -262,7 +263,13 @@ Everything the create-device form needs in one call.
   "access": "owner",
   "shared": false,
   "shares": [ { "user_id": "uuid", "username": "bob", "role": "manager", "created_at": "..." } ],
-  "max_ttl_hours": 72
+  "max_ttl_hours": 72,
+  "folder": { "id": "uuid", "name": "build & test", "color": "#3b82f6" },
+  "tags": ["ci", "nightly"],
+  "priority": null,
+  "effective_priority": "low",
+  "preempted": null,
+  "start_pending": null
 }
 ```
 - `access`: the caller's role on the device: `owner`, `admin` (an admin on someone else's device), `manager`, `user` or `viewer` (see [Device access](#device-access)). `shared`: the device belongs to someone else and is shared with the caller. `shares`: only for the owner and admins. `max_ttl_hours`: the owner's TTL limit (`0` = none), the limit for `POST .../extend`.
@@ -274,10 +281,15 @@ Everything the create-device form needs in one call.
 - `resize`: `capabilities` of the device's driver on its node; `applied` = what the device has right now as reported by the node (`null` = not reported yet; `resources` is what was requested); `pending` = the requested resources are applied at the next stop; `restart_pending` = the dashboard stops and starts the device to apply them; `error` = why they aren't (fully) applied.
 - `move`: a running move to another node `{"id", "state": "queued" | "exporting" | "restoring", "target": {"id", "name"}, "message"}`, else `null`. While a device moves, power, backups, resize, password reset and "save as template" return `409`.
 - `image_capture`: `POST .../save-as-template` works for this device.
+- `folder`: the device's folder (`null` = none). Share recipients only get the name (`{"name": "..."}`, a label): they can't see or manage the owner's folders. `tags`: free-form labels (see [Folders and tags](#folders-and-tags)).
+- `priority`: the device's own priority (`"low" | "normal" | "high" | "critical"`, `null` = inherited); `effective_priority` = its own, else its folder's default, else `normal` (see [Priorities and preemption](#priorities-and-preemption)).
+- `preempted`: `{"at", "reason"}` while the device is stopped because it was preempted ("stopped by preemption"); it goes away when the device is started again. `start_pending`: `{"since", "deadline"}` while a start waits for the devices stopped to make room to shut down (the device keeps `power: "stopped"` until then).
 - `password_reset`: `supported` = `POST .../reset-password` works for this device (its node's driver can change passwords of running devices). `pending` = the shown password isn't active in the device yet; the node applies it once the device runs. `error` = why applying it failed (the node keeps retrying).
 
 ### `GET /api/devices`
 Own devices and devices shared with the caller (`shared: true`); admins get all devices, and can filter with `?owner=<user id>` or `?all=false`. → `[Device]`.
+
+Filters: `?folder=<folder id or name>` (case-insensitive; `none` or an empty value = devices in no folder) and `?tag=<tag>` (repeatable: a device needs all given tags). They combine with each other and with the admin filters.
 
 ### `POST /api/devices`
 ```json
@@ -295,10 +307,16 @@ Own devices and devices shared with the caller (`shared: true`); admins get all 
   "power": "running",
   "params": {},
   "network_policy": "internet",
-  "gpu": false
+  "gpu": false,
+  "folder_id": "uuid",
+  "tags": ["ci"],
+  "priority": "normal",
+  "preempt": false
 }
 ```
 - `driver` / `node_id` empty = chosen by the scheduler.
+- `folder_id` (one of the caller's folders), `tags` and `priority` are optional; see [Folders and tags](#folders-and-tags) and [Priorities and preemption](#priorities-and-preemption). `priority: "critical"` is for admins only (`403`); omitted = the folder's default, else `normal`.
+- `preempt`: if no node has room, stop running devices with a lower priority (see below). Without it the request fails with `409 no_capacity` and a list of candidates.
 - `network_policy`: `internet` (default; private networks blocked by the node firewall) or `offline` (no outbound traffic, no DNS; the device stays reachable through its services). Only nodes whose driver supports the policy are used.
 - `usage` (device views): measured by the node, refreshed at most every 30 s. `cpu_percent` is the share of the whole node (0–100), `cpu_cores` the same in cores. RAM and CPU are 0 while the device isn't running.
 - Error responses are `{"error": "...", "code": "..."}`. The message names the relevant values, e.g. `not enough RAM: 8192 MB requested, 4096 MB free of 16384 MB` or `quota exceeded for RAM: 4096 MB requested, 6144 MB of your 8192 MB already used (2048 MB left)`.
@@ -310,13 +328,15 @@ Own devices and devices shared with the caller (`shared: true`); admins get all 
 - `license` only for Windows templates; default `{"mode": "none"}`.
 - `hostname` is derived from `name` (lowercase, `[a-z0-9-]`, max 63 chars). Must be unique across all users and not reserved → `409 conflict`.
 
-→ `201` Device. Errors: `400 validation`, `403 forbidden` (driver/template/pool/exposure not allowed), `409 conflict`, `422 quota_exceeded`, `503 no_capacity`.
+→ `201` Device. Errors: `400 validation`, `403 forbidden` (driver/template/pool/exposure not allowed), `409 conflict`, `409 no_capacity` with `preemption` (stopping lower-priority devices would make room), `422 quota_exceeded`, `503 no_capacity` (no node could host the device even if devices were stopped). With `preempt: true` and a placement that needs room, the device is created with `power: "stopped"` and `start_pending` set; it starts by itself once the devices stopped for it have shut down (see below). A device created with `power: "stopped"` needs no RAM on the node.
 
 ### `GET /api/devices/{id}`
 → Device.
 
 ### `PATCH /api/devices/{id}`
-Any subset of `{"power": "stopped", "name": "...", "ttl_hours": 48, "allowlist": [...]}` → Device. (`name` changes only the display name; the hostname is fixed.) Needs `user` access for `power`, `manager` for `name` and `allowlist`, the owner (or an admin) for `ttl_hours`.
+Any subset of `{"power": "stopped", "name": "...", "ttl_hours": 48, "allowlist": [...], "tags": [...], "folder_id": "uuid", "priority": "high", "preempt": false}` → Device. (`name` changes only the display name; the hostname is fixed.) Needs `user` access for `power`, `manager` for `name`, `allowlist` and `tags`, the owner (or an admin) for `ttl_hours`, `folder_id` and `priority`. `tags` replaces all tags. `folder_id: ""` takes the device out of its folder; `priority: ""` makes it inherit from the folder. Only admins can set `critical` or change the priority of a critical device (`403`).
+
+**Starting** (`power: "running"` on a stopped device) re-checks the owner's running quota (`422 quota_exceeded`) and the node's free RAM and CPU. If the node can't take the device (and overallocation doesn't allow it) the answer is `409 no_capacity` with the devices that could be stopped (see [Priorities and preemption](#priorities-and-preemption)); the same request with `"preempt": true` stops exactly those and queues the start. `{"power": "stopped"}` on a device with a pending start cancels it. Devices of drivers with fixed slots (Orchard, USB phones) aren't affected.
 
 ### `POST /api/devices/{id}/extend`
 `{"hours": 1}` → Device. Postpones the expiry: `ttl_hours += hours` (`expires_at = created_at + ttl_hours`). Needs `manager` access. `409` if the device doesn't expire, `422 quota_exceeded` if the result exceeds the owner's `max_ttl_hours` (admins may exceed it), `400` for hours outside 1–720.
@@ -371,7 +391,7 @@ No body → `202` Device with `backups.restore.pending: true`. The node powers t
 Body `{"interval_hours": 24, "keep": 7, "export": true}` → Device. `export` (optional, default per admin policy): scheduled backups are stored off the node too; when the schedule prunes a backup, its off-node copy goes as well. Creates a backup every `interval_hours` (1–720, `0` = off; the first one after one interval) and keeps the newest `keep` (1–30, default 7) scheduled backups; older and failed scheduled backups are deleted. Manual backups are never deleted by the schedule. While a scheduled backup is still pending (e.g. node offline) no new one is requested.
 
 ### `POST /api/devices/{id}/resize`
-Body: any of `{"vcpus": 4, "ram_mb": 8192, "storage_gb": 200, "cpu_cap_percent": 0, "apply": "auto"}` → Device. Checks the template minimums, that storage only grows (`400`), the owner's quota (`422`), the node's free capacity without the device itself (`503 no_capacity`) and the driver's `resize` capabilities (`409` if it can't change that at all). If the device is running and the driver can't apply the change live: `apply: "auto"` (default) → `409` with an explanation; `"next_restart"` → accepted, the node applies it the next time the device stops (`resize.pending`); `"restart"` → the dashboard stops the device and starts it again once it is stopped. GPUs can't be changed. Growing the partition inside the guest is the guest's job (cloud-init does it at boot).
+Body: any of `{"vcpus": 4, "ram_mb": 8192, "storage_gb": 200, "cpu_cap_percent": 0, "apply": "auto"}` → Device. Checks the template minimums, that storage only grows (`400`), the owner's quota (`422`), the node's free capacity without the device itself (`503 no_capacity`; a stopped device needs no RAM and CPU; `409 no_capacity` with `preemption` candidates if stopping lower-priority devices would make room, then `"preempt": true` stops them) and the driver's `resize` capabilities (`409` if it can't change that at all). If the device is running and the driver can't apply the change live: `apply: "auto"` (default) → `409` with an explanation; `"next_restart"` → accepted, the node applies it the next time the device stops (`resize.pending`); `"restart"` → the dashboard stops the device and starts it again once it is stopped. GPUs can't be changed. Growing the partition inside the guest is the guest's job (cloud-init does it at boot).
 
 ### `POST /api/devices/{id}/save-as-template`
 `{"name": "My dev box", "description": "", "generalize": true, "backup_id": "uuid (optional)"}` → `202` personal template (see below) in state `capturing`. The node copies the device's current disks (or the given `ready` local backup), generalizes the copy if asked (machine-id, SSH host keys, cloud-init state, logs; Windows: run sysprep in the guest first), converts and uploads it. A running device keeps running (it is paused briefly); stop it first for a clean image. The template belongs to the caller; it counts against `max_artifact_storage_gb`. `409` if the driver can't capture images (`image_capture`).
@@ -381,6 +401,70 @@ Optional body `{"node_id": "uuid"}` (omitted = the scheduler picks a node) → `
 
 ### `POST /api/devices/{id}/guacamole`
 Optional body `{"service": "rdp"}` (default: rdp, else vnc, else ssh). → `{"url": "https://guacamole.servers.finnfreitag.com/#/?data=..."}`. `404` if Guacamole isn't configured.
+
+---
+
+## Folders and tags
+
+Folders group the devices of one user: a name (unique per user, case-insensitive, max 64 characters), an optional colour (`#rrggbb`), an optional default priority and a sort order. A device is in at most one folder; deleting a folder takes its devices out (they lose the folder's default priority). Folders belong to the owner: the owner and admins manage them, share recipients only see the folder name on the device. Admins can list everybody's folders; every other endpoint is limited to the caller's own folders (others' folders are `404`).
+
+### Folder object
+```json
+{ "id": "uuid", "owner": { "id": "uuid", "username": "finn" }, "name": "build & test", "color": "#3b82f6", "priority": "low", "sort_order": 0, "devices": 4 }
+```
+`priority` is the default priority of the folder's devices (`null` = none). `devices`: how many devices are in it.
+
+### `GET /api/folders` → `[Folder]`
+The caller's folders in display order (`sort_order`, then name). Admins: `?owner=<user id>` or `?all=true`.
+### `POST /api/folders`
+`{"name": "single service prod", "color": "#16a34a", "priority": "high", "sort_order": 1}` (`name` required) → `201` Folder. `409` if the name exists, `403` for `priority: "critical"` unless admin. Admins may pass `"owner": "<user id>"` to create a folder for another user.
+### `GET /api/folders/{id}` → Folder
+### `PATCH /api/folders/{id}`
+Any subset of `{"name", "color", "priority", "sort_order"}` (`priority: ""` = none) → Folder. A folder with the default priority `critical` can only be changed by admins; users can't put devices into such a folder.
+### `DELETE /api/folders/{id}` → `204`
+
+### Tags
+Free-form labels on devices: lowercase `a-z`, `0-9`, space, `-`, `_` and `.`, starting with a letter or digit, 1–32 characters, at most 20 per device. Input is trimmed, lower-cased and de-duplicated; anything else is `400`. Set them at creation (`tags`) or with `PATCH` (`manager` access, `tags` replaces the list) and filter with `GET /api/devices?tag=...`.
+
+---
+
+## Priorities and preemption
+
+A device's priority is `low` (0), `normal` (1, the default), `high` (2) or `critical` (3). The **effective priority** is the device's own, else its folder's default, else `normal`. Users can set `low`, `normal` and `high` on their own devices and folders; only admins can assign `critical` (users could otherwise protect everything). A critical device is never stopped automatically.
+
+**RAM accounting.** Only running devices (including devices that are restarting or waiting to start) count for a node's RAM and CPU; stopped devices count for storage only. Nodes can allocate up to `limit × ram_overcommit` of RAM to running devices: the node's own `ram_overcommit` (`PATCH /api/nodes/{id}`), else the global `ram_overcommit_ratio` if `overcommit_ram` is on, else 1. Everything that makes a device run checks this again: powering on (`PATCH`), creating, resizing a running device, and moves of running devices (a stopped device needs no RAM on the target node). Existing devices are untouched; nothing becomes unstartable except by the node genuinely being full, and then the error says why.
+
+### `409 no_capacity` and `"preempt": true`
+When a node lacks RAM (or CPU) for a start, create or resize, and stopping running devices would make room, the answer is `409` with the usual `error` / `code: "no_capacity"` plus:
+```json
+{
+  "error": "the node homelab can't start build-7: not enough RAM: 8192 MB requested, 2048 MB free of 16384 MB; stopping 1 running device(s) with lower priority would make room (retry with \"preempt\": true)",
+  "code": "no_capacity",
+  "preemption": {
+    "possible": true,
+    "node": { "id": "uuid", "name": "homelab" },
+    "candidates": [
+      { "id": "uuid", "name": "scratch", "hostname": "scratch", "owner": { "id": "uuid", "username": "finn" },
+        "priority": "low", "ram_mb": 8192, "vcpus": 2, "since": "2026-11-22T10:00:00Z" }
+    ],
+    "freed_ram_mb": 8192
+  }
+}
+```
+`possible: false` (with an empty list) means nothing the caller may stop would help; `POST /api/devices` then answers `503 no_capacity` if no node could host the device at all. Retry the same request with `"preempt": true` (`PATCH` power, `POST /api/devices`, `POST /api/devices/{id}/resize`) to stop exactly the minimal set of candidates (graceful power off, like `power: "stopped"`).
+
+**Who can be stopped.** A running, non-critical device that isn't being moved or deleted, on the node that is short of RAM, and
+- for users: their **own** devices with a strictly lower effective priority than the device that needs room (a start of a `normal` device can stop `low` ones, never `normal` or `high` ones);
+- with the admin setting `cross_user_preemption` on: also devices of **other users** with a strictly lower effective priority;
+- for admins: anything below `critical`, whatever the owner.
+
+**Order.** Candidates are taken lowest priority first; among equals the most recently started first (least work lost), then the one freeing the most RAM. The list is a minimal set in that order: devices that turn out not to be needed are left out. Create picks, among the nodes that could host the device, the one where the stopped devices have the lowest priority, then fewest, then least RAM.
+
+**Completing the start.** The victims get `power: "stopped"` at once (their `preempted` field says why and when, an audit entry and a log line are written, and the `device.preempted` notification goes to the owner, share recipients and admins). The new device keeps `power: "stopped"` with `start_pending` set and counts as running for capacity, so nobody else can take the room; it is started by the dashboard as soon as the node reports every victim stopped (or failed or deleted). If that takes longer than 5 minutes the start is dropped, the device stays stopped and `device.start_failed` is sent. Stopping the device cancels a pending start. For a live **resize** the new size is applied right away; the node may report a transient `resize.error` until the victims have shut down.
+
+### Shedding under host memory pressure (admin setting)
+With `memory_shedding` on, the dashboard watches each node's host RAM (`usage.host_ram_used_mb` of the heartbeat). If it stays at or above `memory_shed_threshold_percent` (default 95) for 60 s, the dashboard stops the lowest-priority non-critical running device of that node, then waits 2 minutes and repeats while the node is still above the threshold. Critical devices are never stopped. Each shed device gets `preempted` (reason "host memory of node X above N%"), and `device.preempted` is sent.
+
 
 ---
 
@@ -490,7 +574,10 @@ Running moves and moves of the last 7 days, `?node=<id>` for one node (source or
     "drivers": [ { "name": "libvirt", "families": ["linux", "windows"], "services": ["ssh","rdp","vnc","http","https"], "backends": [], "fixed_slots": 0, "healthy": true, "message": "", "physical_devices": [] } ],
     "license_pools": [ { "name": "win-retail-pro", "type": "retail", "total": 3, "in_use": 1 } ]
   },
-  "allocated": { "vcpus": 6, "cpu_percent": 50, "ram_mb": 8192, "storage_gb": 150, "devices": 2 },
+  "allocated": { "vcpus": 6, "cpu_percent": 50, "ram_mb": 8192, "storage_gb": 150, "devices": 4, "stopped_ram_mb": 12288 },
+  "ram_overcommit": null,
+  "ram": { "limit_mb": 16384, "overcommit": 1, "overcommit_own": null, "allocatable_mb": 16384, "allocated_mb": 8192, "stopped_mb": 12288,
+           "measured_mb": 6100, "host_used_mb": 21000, "host_total_mb": 65536 },
   "usage": { "ram_used_mb": 6100, "cpu_used_percent": 12.5, "storage_used_gb": 31, "host_ram_used_mb": 21000, "host_storage_used_gb": 722, "host_storage_total_gb": 914 },
   "draining": false
 }
@@ -498,13 +585,15 @@ Running moves and moves of the last 7 days, `?node=<id>` for one node (source or
 Driver capabilities additionally contain `password_reset`, `backups`, `backup_artifacts` (export backups, restore them on other nodes, moves), `image_capture` (save as template) and `resize` (`{"cpu_ram", "cpu_ram_live", "disk", "disk_live"}`). `draining`: no new devices are placed on the node.
 `usage` comes from the agent heartbeat (every 15 s) and is measured, not allocated: `ram_used_mb` is the memory running devices really use (docker stats, libvirt QEMU RSS, Incus state); `cpu_used_percent` is whole-host CPU; `storage_used_gb` is the disk devices really occupy; `host_*` cover the whole host (including non-Tossbox workloads) and the filesystem of the agent's data dir.
 `status`: `pending` (not enrolled yet) | `online` | `offline`.
+`allocated` counts **running** devices for `vcpus`, `cpu_percent` and `ram_mb` (stopped devices only count for `storage_gb` and `devices`; their RAM is `stopped_ram_mb`). `ram` shows the RAM numbers side by side: `limit_mb` (the node's limit, else the host's RAM), `overcommit` (the ratio in effect: the node's own `ram_overcommit`, else the global `ram_overcommit_ratio` if `overcommit_ram` is on, else 1; `overcommit_own` is the node's own setting, `null` = global), `allocatable_mb` = `limit_mb × overcommit` (what running devices may reserve), `allocated_mb` (reserved by running devices), `stopped_mb`, `measured_mb` (what devices really use) and the host's `host_used_mb` / `host_total_mb`.
 
 ### `GET /api/nodes` → `[Node]`
 ### `GET /api/nodes/{id}` → Node
 ### `POST /api/nodes`
 `{"name": "homelab", "address": "100.64.0.12"}` → `201` `{"node": Node, "enrollment_token": "tb1.<fp>.<secret>", "grpc_endpoint": "dashboard.example.com:7443"}`.
 `address` is where the **gateway** reaches the node's forwarded ports (e.g. its Tailscale IP).
-### `PATCH /api/nodes/{id}` → `{"name": "...", "address": "..."}` → Node
+### `PATCH /api/nodes/{id}` → `{"name": "...", "address": "...", "ram_overcommit": 1.5}` → Node
+`ram_overcommit`: the node's own RAM overcommit ratio between 1 (none) and 8; `null` goes back to the global setting. `1.5` lets running devices reserve 150% of the node's RAM limit.
 ### `POST /api/nodes/{id}/token`
 Revokes the node's certificate and issues a new enrollment token → same shape as `POST /api/nodes`.
 ### `DELETE /api/nodes/{id}`
@@ -542,6 +631,8 @@ Users get notifications on their own channels; admins can add global channels (e
 | `backup.export_failed` | storing a backup off the node failed (owner and managers) |
 | `template.ready` / `template.failed` | "save as template" finished / failed (only the template's owner) |
 | `device.moved` / `device.move_failed` | an admin's move to another node finished / failed and was rolled back (owner, shares and admins) |
+| `device.preempted` | the device was stopped to make room for another one or under host memory pressure (owner, share recipients and all admins) |
+| `device.start_failed` | a start that waited for preempted devices to stop timed out (owner and shares) |
 | `node.offline` / `node.online` | admins only: a node has been disconnected for 2 minutes / reconnected after that |
 
 Device events go to the owner and the users the device is shared with. Deliveries are asynchronous, retried 3 times (10 s, 1 min, 5 min); `last_sent_at` and `last_error` of a channel show the outcome. Links (device page, extend) need `TOSSBOX_PUBLIC_URL`.
@@ -605,7 +696,6 @@ Sends a test message (event `test`) right away → Channel, or `400` with the re
   "overcommit_cpu": true,
   "cpu_overcommit_ratio": 4.0,
   "storage_accounting": "provisioned",
-  "stopped_keeps_reservation": true,
   "default_services": ["ssh", "rdp"],
   "password_length": 24,
   "default_ttl_hours": 0,
@@ -615,9 +705,15 @@ Sends a test message (event `test`) right away → Channel, or `400` with the re
   "backup_export": "optional",
   "orphan_backup_retention_days": 0,
   "notify_block_private_targets": true,
-  "new_user_quota": { ...Quota }
+  "new_user_quota": { ...Quota },
+  "cross_user_preemption": false,
+  "memory_shedding": false,
+  "memory_shed_threshold_percent": 95
 }
 ```
+- `overcommit_ram` / `ram_overcommit_ratio`: the default RAM overcommit ratio of nodes without their own `ram_overcommit`. Only running devices count against the capacity (stopped devices keep their storage only); the former `stopped_keeps_reservation` setting is gone (ignored if sent).
+- `cross_user_preemption`: starting a device may also stop running devices of other users with a strictly lower effective priority (default off; see [Priorities and preemption](#priorities-and-preemption)).
+- `memory_shedding` (default off) / `memory_shed_threshold_percent` (50–100, default 95): stop the lowest-priority non-critical device of a node whose host RAM stays above the threshold for 60 s, one device at a time with a 2 minute pause.
 - `backup_export`: off-node copies of backups are `optional` (users choose, off by default), `default` (on unless users turn them off) or `forced`. `orphan_backup_retention_days`: off-node backups of deleted devices are deleted that many days after the device (`0` = kept until deleted).
 - `notify_block_private_targets` (default `true` for new installs; an explicitly saved value of an existing install is kept): refuse webhook/ntfy deliveries to loopback and private addresses (RFC 1918, ULA, CGNAT), checked on the resolved address when connecting. Link-local addresses (cloud metadata) are always refused. Turn it off only if users must reach internal webhook/ntfy servers and all users are trusted.
 - `new_user_quota`: quota of users created on their first single sign-on login.

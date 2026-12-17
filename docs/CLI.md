@@ -91,12 +91,17 @@ an FQDN. **Without it, commands use the device created last** by `tb create` (pe
 ```bash
 tb templates [--family linux]
 tb create <template> [flags]
-tb list [--mine] [-q]
+tb list [--mine] [-q] [--folder <folder|none>] [--tag <tag>]
 tb show [<device>] [--show-password]
 tb wait [<device>] [--timeout 20m]
-tb start|stop|restart [<device>] [--wait]
+tb start|restart [<device>] [--preempt] [--wait]
+tb stop [<device>] [--wait]
 tb extend [<device>] <duration> [--from-now]
-tb resize [<device>] [--vcpus 4] [--ram 8G] [--disk 100G] [--cpu-cap 50] [--apply auto|next_restart|restart]
+tb resize [<device>] [--vcpus 4] [--ram 8G] [--disk 100G] [--cpu-cap 50] [--apply auto|next_restart|restart] [--preempt]
+tb folder ls|create|set|rename|rm ...
+tb mv [<device>] <folder|none>
+tb tag [<device>] +tag -tag ...
+tb priority [<device>] low|normal|high|critical|inherit
 tb rm [<device>...] [--yes] [--wait] [--ignore-missing]
 ```
 
@@ -116,7 +121,10 @@ tb rm [<device>...] [--yes] [--wait] [--ignore-missing]
 | `--param key=value` | Template parameter (repeatable). |
 | `--gpu`, `--gpu=false` | Share the node's GPU (default: template default). |
 | `--license-pool <pool>` | Windows license from a pool. |
-| `--stopped` | Create powered off. |
+| `--stopped` | Create powered off (needs no RAM on the node until it is started). |
+| `--folder <name or id>`, `--tag a,b` | Put the device into one of your folders; add tags (repeatable). |
+| `--priority low\|normal\|high\|critical` | Priority (default: the folder's, else normal; `critical` is for admins). |
+| `--preempt` | If no node has room, stop running devices with a lower priority (see below). |
 | `--wait [--timeout 20m]` | Wait until the device is ready. |
 | `--quiet` | Print only the device ID. |
 
@@ -128,6 +136,44 @@ Without `--wait`, `tb create` prints the device ID and returns while the device 
 
 `tb rm` asks for confirmation; without a terminal it refuses unless `--yes` is given.
 `--ignore-missing` makes cleanup scripts idempotent.
+
+## Folders, tags and priorities
+
+```bash
+tb folder create "build & test" --color '#3b82f6' --priority low
+tb folder ls
+tb folder set "build & test" --priority none --order 2
+tb folder rename "build & test" ci
+tb folder rm ci [--yes]               # its devices stay, unfiled
+tb mv web prod                        # put a device into a folder (none = take it out)
+tb tag web +nightly +ci -old          # add and remove tags (--add/--remove/--clear also work)
+tb priority web high                  # low | normal | high | critical (admins) | inherit
+tb list --folder prod --tag ci        # --folder none = unfiled; --tag repeats (all must match)
+```
+
+Folders are yours; `<folder>` is a name (case-insensitive) or an ID. A device is in at most one
+folder. Tags are lowercase `a-z 0-9 space - _ .`, at most 20 per device. A folder can give its devices
+a default priority: a device's priority is its own, else its folder's, else `normal`. `tb list`
+shows FOLDER, PRIORITY and TAGS columns when any device has them; `tb show` lists them too.
+
+### Starting without room (preemption)
+
+Only running devices count for a node's RAM and CPU, so stopped devices are free to keep. Starting
+one needs room on its node. If there isn't enough, `tb start`, `tb create` and `tb resize` fail with
+exit code 5 and list the running devices of **lower priority** that could be stopped to make room.
+On a terminal tb asks whether to stop them; otherwise run the command again with `--preempt`:
+
+```bash
+tb start build-7 --preempt --wait
+tb create debian-13 --priority high --ram 8G --preempt --ttl 4h
+```
+
+The devices are shut down gracefully (like `tb stop`), the new one starts when they have stopped
+(`tb show` says "Start: waiting for stopped devices to shut down"), and stopped devices show as
+`preempted` with the reason. Users can stop their own devices with a strictly lower priority than the
+device that needs room; admins can allow other users' lower-priority devices too (**Settings →
+Preempt devices of other users**), and admins can stop anything below `critical`, which is never stopped
+automatically.
 
 ## Connecting
 

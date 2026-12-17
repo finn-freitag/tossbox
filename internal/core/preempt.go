@@ -326,8 +326,13 @@ func (s *Service) checkMemoryPressure(ctx context.Context, nodeID string, u mode
 		sh.nodes[nodeID] = state
 	}
 	reset := func() { state.since = time.Time{} }
+	if !st.MemoryShedding {
+		reset()
+		sh.mu.Unlock()
+		return
+	}
 	n, err := s.store.GetNode(ctx, nodeID)
-	if err != nil || !st.MemoryShedding {
+	if err != nil {
 		reset()
 		sh.mu.Unlock()
 		return
