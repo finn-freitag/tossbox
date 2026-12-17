@@ -130,7 +130,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
           <h2 className="section-title">Accounts and notifications</h2>
           <Toggle
             label="Block private notification targets"
-            hint="Refuse webhook and ntfy deliveries to loopback and private networks (SSRF protection). Turn on if untrusted users can add channels. Cloud metadata addresses are always refused."
+            hint="Refuse webhook and ntfy deliveries to loopback and private networks (SSRF protection). On by default; turn off only if all users are trusted and need internal targets. Cloud metadata addresses are always refused."
             checked={!!s.notify_block_private_targets}
             onChange={(v) => set('notify_block_private_targets', v)}
           />
