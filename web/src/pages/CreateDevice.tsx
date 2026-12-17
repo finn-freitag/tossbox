@@ -3,10 +3,11 @@ import type { FormEvent, ReactNode } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowLeft, Loader2 } from 'lucide-react'
-import { api } from '../api/client'
+import { api, preemptionOffer } from '../api/client'
 import { qk, upsertDevice, useCreateOptions, useInfo } from '../api/hooks'
-import type { CreateOptionNode, CreateOptions, Exposure, Family, LicenseMode, NetworkPolicy, Resources, ServiceName, Template } from '../api/types'
+import type { CreateOptionNode, CreateOptions, Exposure, Family, LicenseMode, NetworkPolicy, Preemption, Priority, Resources, ServiceName, Template } from '../api/types'
 import { ALL_SERVICES } from '../api/types'
+import { FolderSelect, PreemptDialog, PrioritySelect, TagInput } from '../components/Org'
 import { ErrorBox, Field, Loading, OsIcon, useToast } from '../components/ui'
 import { driverLabel, errorMessage, familyLabel, fmtMB, slug } from '../util'
 
@@ -69,6 +70,10 @@ function CreateForm({ opts }: { opts: CreateOptions }) {
   const [pool, setPool] = useState('')
   const [userKey, setUserKey] = useState('')
   const [name, setName] = useState('')
+  const [folderId, setFolderId] = useState('')
+  const [tags, setTags] = useState<string[]>([])
+  const [priority, setPriority] = useState<Priority | ''>('')
+  const [offer, setOffer] = useState<Preemption | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -187,8 +192,12 @@ function CreateForm({ opts }: { opts: CreateOptions }) {
   if (licenseMode === 'user_key' && !userKey.trim()) problems.push('Enter a product key')
   if (opts.max_ttl_hours > 0 && (ttl === 0 || ttl > opts.max_ttl_hours)) problems.push(`TTL must be at most ${opts.max_ttl_hours} h`)
 
-  const submit = async (e: FormEvent) => {
+  const submit = (e: FormEvent) => {
     e.preventDefault()
+    return create(false)
+  }
+
+  const create = async (preempt: boolean) => {
     if (problems.length || !tpl) return
     setBusy(true)
     setError('')
@@ -209,6 +218,10 @@ function CreateForm({ opts }: { opts: CreateOptions }) {
           ? { mode: licenseMode, pool: licenseMode === 'pool' ? pool : undefined, user_key: licenseMode === 'user_key' ? userKey.trim() : undefined }
           : undefined,
         power: 'running',
+        folder_id: folderId || undefined,
+        tags: tags.length ? tags : undefined,
+        priority: priority || undefined,
+        preempt: preempt || undefined,
       })
       upsertDevice(qc, d)
       qc.invalidateQueries({ queryKey: qk.me })
@@ -216,7 +229,13 @@ function CreateForm({ opts }: { opts: CreateOptions }) {
       toast(`Creating ${d.name}`)
       navigate('/')
     } catch (err) {
-      setError(errorMessage(err))
+      // No node has room: offer to stop devices with a lower priority.
+      const o = preempt ? null : preemptionOffer(err)
+      if (o) setOffer(o)
+      else {
+        setOffer(null)
+        setError(errorMessage(err))
+      }
     } finally {
       setBusy(false)
     }
@@ -416,7 +435,7 @@ function CreateForm({ opts }: { opts: CreateOptions }) {
                 </div>
               </Section>
 
-              <Section n={countBased ? 4 : 5} title="Lifetime">
+              <Section n={countBased ? 4 : 5} title="Lifetime and organisation">
                 <Field label="Auto-delete after" hint={opts.max_ttl_hours ? `Maximum ${ttlLabel(opts.max_ttl_hours)} for your account.` : undefined}>
                   <div className="seg wrap" role="radiogroup" aria-label="Auto-delete after">
                     {TTL_PRESETS.filter((h) => (opts.max_ttl_hours ? h > 0 && h <= opts.max_ttl_hours : true)).map((h) => (
@@ -434,6 +453,17 @@ function CreateForm({ opts }: { opts: CreateOptions }) {
                     />
                     <span className="muted small">hours</span>
                   </div>
+                </Field>
+                <div className="grid-2">
+                  <Field label="Folder" hint="Group devices of yours; a folder can set a default priority.">
+                    <FolderSelect value={folderId} onChange={setFolderId} />
+                  </Field>
+                  <Field label="Priority" hint="Low devices are stopped first when a node runs out of RAM; critical (admins) never.">
+                    <PrioritySelect value={priority} onChange={setPriority} inheritLabel="from the folder (else normal)" />
+                  </Field>
+                </div>
+                <Field label="Tags" hint="Free-form labels to find and filter devices.">
+                  <TagInput value={tags} onChange={setTags} />
                 </Field>
               </Section>
 
@@ -545,6 +575,7 @@ function CreateForm({ opts }: { opts: CreateOptions }) {
           </div>
         </aside>
       </form>
+      {offer && <PreemptDialog offer={offer} title="Stop other devices to create this one?" busy={busy} onClose={() => setOffer(null)} onConfirm={() => create(true)} />}
     </div>
   )
 }

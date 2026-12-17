@@ -2,6 +2,9 @@
 import { ApiError } from './client'
 import type {
   ApiToken,
+  Folder,
+  Preemption,
+  Priority,
   NotificationChannel,
   ShareRole,
   CreateDeviceRequest,
@@ -145,13 +148,73 @@ let settings: Settings = {
   overcommit_cpu: true,
   cpu_overcommit_ratio: 4,
   storage_accounting: 'provisioned',
-  stopped_keeps_reservation: true,
+  cross_user_preemption: false,
+  memory_shedding: false,
+  memory_shed_threshold_percent: 95,
   default_services: ['ssh', 'rdp'],
   password_length: 24,
   default_ttl_hours: 0,
   api_requires_ttl: true,
   public_vnc_allowed: true,
   public_adb_allowed: false,
+}
+
+const PRIO_RANK: Record<Priority, number> = { low: 0, normal: 1, high: 2, critical: 3 }
+const folders: Folder[] = [
+  { id: 'f-1', owner: { id: me.id, username: me.username }, name: 'build & test', color: '#3b82f6', priority: 'low', sort_order: 0, devices: 0 },
+  { id: 'f-2', owner: { id: me.id, username: me.username }, name: 'single service prod', color: '#16a34a', priority: 'high', sort_order: 1, devices: 0 },
+]
+
+/** The device's priority: its own, else the folder's, else normal. */
+function effectivePriority(d: Pick<Device, 'priority' | 'folder'>): Priority {
+  return d.priority ?? folders.find((f) => f.id === d.folder?.id)?.priority ?? 'normal'
+}
+
+function setFolder(d: Device, id: string) {
+  const f = folders.find((x) => x.id === id)
+  d.folder = f ? { id: f.id, name: f.name, color: f.color } : null
+  d.effective_priority = effectivePriority(d)
+}
+
+/** Running devices on the node that a start of priority prio could stop to free ram_mb (lowest priority first). */
+function preemptionFor(d: Device, ramNeeded: number): Preemption {
+  const prio = PRIO_RANK[d.effective_priority]
+  const running = devices
+    .filter((x) => x !== d && x.node?.id === d.node?.id && x.power === 'running' && PRIO_RANK[x.effective_priority] < prio)
+    .sort((a, b) => PRIO_RANK[a.effective_priority] - PRIO_RANK[b.effective_priority] || b.created_at.localeCompare(a.created_at))
+  let freed = 0
+  const picked: Device[] = []
+  for (const x of running) {
+    if (freed >= ramNeeded) break
+    picked.push(x)
+    freed += x.resources.ram_mb
+  }
+  return {
+    possible: freed >= ramNeeded,
+    node: d.node ?? undefined,
+    freed_ram_mb: freed,
+    candidates: picked.map((x) => ({
+      id: x.id,
+      name: x.name,
+      hostname: x.hostname,
+      owner: x.owner,
+      priority: x.effective_priority,
+      ram_mb: x.resources.ram_mb,
+      vcpus: x.resources.vcpus,
+      since: x.updated_at,
+    })),
+  }
+}
+
+/** RAM the node's running devices reserve (stopped ones don't count). */
+function nodeRunningRam(nodeId: string | undefined): number {
+  return devices.filter((x) => x.node?.id === nodeId && (x.power === 'running' || x.start_pending)).reduce((a, x) => a + x.resources.ram_mb, 0)
+}
+
+function nodeAllocatable(nodeId: string | undefined): number {
+  const n = nodes.find((x) => x.id === nodeId)
+  const limit = n?.capabilities?.limits.ram_mb || n?.capabilities?.host_ram_mb || 0
+  return limit * (n?.ram_overcommit ?? (settings.overcommit_ram ? settings.ram_overcommit_ratio : 1))
 }
 
 const tokens: ApiToken[] = [{ id: 'tk-1', name: 'gitlab-ci', created_at: now(), last_used_at: null, expires_at: null }]
@@ -196,6 +259,12 @@ function makeDevice(req: CreateDeviceRequest): Device {
     driver,
     template: { id: tpl.id, name: tpl.name, family: tpl.family },
     resources: req.resources,
+    folder: null,
+    tags: req.tags ?? [],
+    priority: req.priority ?? null,
+    effective_priority: 'normal',
+    preempted: null,
+    start_pending: null,
     power: req.power ?? 'running',
     state: 'provisioning',
     ready: false,
@@ -281,33 +350,72 @@ function simulate(d: Device) {
   }, 900)
 }
 
+/** Stops a running device because another one needs its RAM. */
+function mockPreempt(d: Device, reason: string) {
+  d.power = 'stopped'
+  d.state = 'stopped'
+  d.ready = false
+  d.preempted = { at: now(), reason }
+  d.updated_at = now()
+  emit('device', d)
+}
+
+/** The start waiting for preempted devices completes once they have shut down. */
+function startAfterPreemption(d: Device) {
+  if (!devices.includes(d) || !d.start_pending) return
+  d.start_pending = null
+  d.preempted = null
+  d.power = 'running'
+  d.state = 'running'
+  d.ready = true
+  d.updated_at = now()
+  emit('device', d)
+}
+
 const delay = () => new Promise((r) => setTimeout(r, 150))
 
 function recomputeUsage() {
   const mine = devices.filter((d) => d.owner.id === me.id)
+  // vCPUs and RAM count running devices only; machines and storage all.
+  const on = mine.filter((d) => d.power === 'running' || d.start_pending)
   me.usage = {
     machines: mine.length,
-    vcpus: mine.reduce((a, d) => a + d.resources.vcpus, 0),
-    ram_mb: mine.reduce((a, d) => a + d.resources.ram_mb, 0),
+    vcpus: on.reduce((a, d) => a + d.resources.vcpus, 0),
+    ram_mb: on.reduce((a, d) => a + d.resources.ram_mb, 0),
     storage_gb: mine.reduce((a, d) => a + d.resources.storage_gb, 0),
     phones: 0,
     gpus: 0,
   }
   for (const n of nodes) {
     const on = devices.filter((d) => d.node?.id === n.id)
+    const running = on.filter((d) => d.power === 'running' || d.start_pending)
     n.allocated = {
-      vcpus: on.reduce((a, d) => a + d.resources.vcpus, 0),
-      cpu_percent: on.reduce((a, d) => a + d.resources.cpu_cap_percent, 0),
-      ram_mb: on.reduce((a, d) => a + d.resources.ram_mb, 0),
+      vcpus: running.reduce((a, d) => a + d.resources.vcpus, 0),
+      cpu_percent: running.reduce((a, d) => a + d.resources.cpu_cap_percent, 0),
+      ram_mb: running.reduce((a, d) => a + d.resources.ram_mb, 0),
+      stopped_ram_mb: on.filter((d) => !running.includes(d)).reduce((a, d) => a + d.resources.ram_mb, 0),
       storage_gb: on.reduce((a, d) => a + d.resources.storage_gb, 0),
       devices: on.length,
+    }
+    const limit = n.capabilities?.limits.ram_mb || n.capabilities?.host_ram_mb || 0
+    const ratio = n.ram_overcommit ?? (settings.overcommit_ram ? settings.ram_overcommit_ratio : 1)
+    n.ram = {
+      limit_mb: limit,
+      overcommit: ratio,
+      overcommit_own: n.ram_overcommit ?? null,
+      allocatable_mb: limit * ratio,
+      allocated_mb: n.allocated.ram_mb,
+      stopped_mb: n.allocated.stopped_ram_mb ?? 0,
+      measured_mb: n.usage?.ram_used_mb ?? 0,
+      host_used_mb: n.usage?.host_ram_used_mb ?? 0,
+      host_total_mb: n.capabilities?.host_ram_mb ?? 0,
     }
   }
 }
 
 const notifySettings = {
   expiry_lead_minutes: 60,
-  events: ['device.expiring', 'device.ready', 'device.expired', 'device.deleted', 'device.failed', 'backup.created', 'backup.failed', 'backup.export_failed', 'template.ready', 'template.failed', 'device.moved', 'device.move_failed', 'node.offline', 'node.online'],
+  events: ['device.expiring', 'device.ready', 'device.expired', 'device.deleted', 'device.failed', 'backup.created', 'backup.failed', 'backup.export_failed', 'template.ready', 'template.failed', 'device.moved', 'device.move_failed', 'device.preempted', 'device.start_failed', 'node.offline', 'node.online'],
   email_available: true,
   links_available: true,
 }
@@ -432,9 +540,54 @@ export async function mockRequest<T>(method: string, fullPath: string, body?: un
       ],
     })
   }
+  if (path === '/folders' && method === 'GET') {
+    for (const f of folders) f.devices = devices.filter((d) => d.folder?.id === f.id).length
+    return r([...folders].sort((a, b) => a.sort_order - b.sort_order))
+  }
+  if (path === '/folders' && method === 'POST') {
+    const name = String(b.name ?? '').trim()
+    if (!name) throw new ApiError(400, { error: 'name is required (max 64 characters)', code: 'validation' })
+    if (folders.some((f) => f.name.toLowerCase() === name.toLowerCase()))
+      throw new ApiError(409, { error: `a folder named "${name}" already exists`, code: 'conflict' })
+    const f: Folder = { id: uid(), owner: { id: me.id, username: me.username }, name, color: String(b.color ?? ''), priority: (b.priority || null) as Priority | null, sort_order: Number(b.sort_order ?? folders.length), devices: 0 }
+    folders.push(f)
+    return r(f)
+  }
+  if ((m = path.match(/^\/folders\/([^/]+)$/))) {
+    const f = folders.find((x) => x.id === m![1]) ?? notFound()!
+    if (method === 'DELETE') {
+      folders.splice(folders.indexOf(f), 1)
+      for (const d of devices) if (d.folder?.id === f.id) (d.folder = null), (d.effective_priority = effectivePriority(d))
+      return undefined as T
+    }
+    if (b.name !== undefined) f.name = String(b.name)
+    if (b.color !== undefined) f.color = String(b.color)
+    if (b.priority !== undefined) f.priority = (b.priority || null) as Priority | null
+    if (b.sort_order !== undefined) f.sort_order = Number(b.sort_order)
+    for (const d of devices) if (d.folder?.id === f.id) (d.folder = { id: f.id, name: f.name, color: f.color }), (d.effective_priority = effectivePriority(d))
+    return r(f)
+  }
   if (path === '/devices' && method === 'GET') return r(devices)
   if (path === '/devices' && method === 'POST') {
-    const d = makeDevice(body as CreateDeviceRequest)
+    const req = body as CreateDeviceRequest
+    const d = makeDevice(req)
+    if (req.folder_id) setFolder(d, req.folder_id)
+    d.effective_priority = effectivePriority(d)
+    // Not enough RAM on the node: offer to stop lower-priority devices (409), or do it with preempt.
+    const free = nodeAllocatable(d.node?.id) - nodeRunningRam(d.node?.id)
+    if (d.power === 'running' && d.resources.ram_mb > free) {
+      const offer = preemptionFor(d, d.resources.ram_mb - free)
+      if (!req.preempt || !offer.possible)
+        throw new ApiError(409, {
+          error: `the node ${d.node?.name} has no room for ${d.name}${offer.possible ? '; stopping lower-priority devices would make room' : ''}`,
+          code: 'no_capacity',
+          preemption: offer,
+        })
+      for (const c of offer.candidates) mockPreempt(devices.find((x) => x.id === c.id)!, `stopped to make room for ${d.name}`)
+      d.power = 'stopped'
+      d.start_pending = { since: now(), deadline: new Date(Date.now() + 300_000).toISOString() }
+      setTimeout(() => startAfterPreemption(d), 2500)
+    }
     devices.push(d)
     recomputeUsage()
     simulate(d)
@@ -540,10 +693,36 @@ export async function mockRequest<T>(method: string, fullPath: string, body?: un
       if (b.name !== undefined) d.name = String(b.name)
       if (b.ttl_hours !== undefined) d.ttl_hours = Number(b.ttl_hours)
       if (b.allowlist !== undefined) d.allowlist = b.allowlist as string[]
-      if (b.power) {
+      if (b.tags !== undefined) d.tags = (b.tags as string[]).map((t) => t.toLowerCase())
+      if (b.folder_id !== undefined) setFolder(d, String(b.folder_id))
+      if (b.priority !== undefined) {
+        d.priority = (b.priority || null) as Priority | null
+        d.effective_priority = effectivePriority(d)
+      }
+      if (b.power === 'running' && d.power === 'stopped' && !d.start_pending) {
+        const free = nodeAllocatable(d.node?.id) - nodeRunningRam(d.node?.id)
+        if (d.resources.ram_mb > free) {
+          const offer = preemptionFor(d, d.resources.ram_mb - free)
+          if (!b.preempt || !offer.possible)
+            throw new ApiError(409, {
+              error: `the node ${d.node?.name} can't start ${d.name}: not enough RAM${offer.possible ? '; stopping lower-priority devices would make room' : ''}`,
+              code: 'no_capacity',
+              preemption: offer,
+            })
+          for (const c of offer.candidates) mockPreempt(devices.find((x) => x.id === c.id)!, `stopped to make room for ${d.name}`)
+          d.start_pending = { since: now(), deadline: new Date(Date.now() + 300_000).toISOString() }
+          setTimeout(() => startAfterPreemption(d), 2500)
+        } else {
+          d.power = 'running'
+          d.state = 'running'
+          d.ready = true
+          d.preempted = null
+        }
+      } else if (b.power) {
         d.power = b.power as Device['power']
         d.state = d.power === 'running' ? 'running' : 'stopped'
         d.ready = d.power === 'running'
+        d.start_pending = null
       }
       d.updated_at = now()
       emit('device', d)
@@ -601,7 +780,10 @@ export async function mockRequest<T>(method: string, fullPath: string, body?: un
       nodes.splice(i, 1)
       return undefined as T
     }
-    if (method === 'PATCH') Object.assign(nodes[i], b)
+    if (method === 'PATCH') {
+      Object.assign(nodes[i], b)
+      recomputeUsage()
+    }
     return r(nodes[i])
   }
   if (path === '/users' && method === 'GET') return r(users)

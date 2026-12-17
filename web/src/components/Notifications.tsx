@@ -20,6 +20,8 @@ export const eventLabel: Record<string, string> = {
   'template.failed': 'template failed',
   'device.moved': 'moved',
   'device.move_failed': 'move failed',
+  'device.preempted': 'stopped by preemption',
+  'device.start_failed': 'start failed',
   'node.offline': 'node offline',
   'node.online': 'node back online',
 }

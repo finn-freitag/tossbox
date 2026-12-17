@@ -1448,3 +1448,140 @@ input[type='range'] {
 .center {
   text-align: center;
 }
+
+/* ------------------------------------------------------------------ folders, tags, priorities */
+.notice-warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.folder-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+.folder-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  flex: none;
+}
+.tag-list {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 4px;
+  background: var(--neutral-soft);
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+.tag-btn {
+  border: 1px solid transparent;
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.tag-on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.tag-input {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.tag-input input {
+  flex: 1 1 120px;
+  min-width: 100px;
+  border: none;
+  padding-left: 0;
+  background: transparent;
+}
+.tag-input input:focus-visible {
+  outline: none;
+}
+.tag-input:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.tag-x {
+  display: inline-grid;
+  place-items: center;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+.device-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 18px 0 8px;
+  font-size: 1rem;
+}
+.group-head .count {
+  color: var(--text-muted);
+  font-weight: 400;
+  font-size: 0.86rem;
+}
+.folder-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0;
+}
+.folder-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.folder-row input:not([type='color']) {
+  flex: 1 1 160px;
+}
+.folder-row input[type='color'],
+.folder-add input[type='color'] {
+  width: 36px;
+  height: 32px;
+  padding: 2px;
+  flex: none;
+}
+.folder-add {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+.folder-add .field {
+  margin: 0;
+}
+.filter-select {
+  min-width: 150px;
+}
+.meter-note {
+  margin: 2px 0 0;
+}

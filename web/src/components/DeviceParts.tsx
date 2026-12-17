@@ -1,30 +1,45 @@
 import { useEffect, useState } from 'react'
 import { Download, ExternalLink, KeyRound, Loader2, Trash2 } from 'lucide-react'
-import { api, downloadUrl } from '../api/client'
+import { api, downloadUrl, preemptionOffer } from '../api/client'
 import { useDeleteDevice, useInfo, usePatchDevice, useResetDevicePassword } from '../api/hooks'
-import type { Device, DeviceService } from '../api/types'
+import type { Device, DeviceService, Preemption } from '../api/types'
 import { can, errorMessage, fmtMB, fmtCountdown, serviceLabel } from '../util'
+import { PreemptDialog } from './Org'
 import { Confirm, CopyButton, Secret, Switch, useToast } from './ui'
 
 export function PowerSwitch({ device }: { device: Device }) {
   const patch = usePatchDevice()
   const toast = useToast()
+  const [offer, setOffer] = useState<Preemption | null>(null)
   const busy = patch.isPending
+  const waiting = !!device.start_pending
   const disabled = busy || device.state === 'destroying' || device.state === 'destroyed' || !can(device, 'user')
+  const run = (on: boolean, preempt: boolean) =>
+    patch.mutate(
+      { id: device.id, req: { power: on ? 'running' : 'stopped', ...(preempt ? { preempt: true } : {}) } },
+      {
+        onSuccess: () => setOffer(null),
+        onError: (e) => {
+          // Not enough room: offer to stop devices with a lower priority.
+          const o = on && !preempt ? preemptionOffer(e) : null
+          if (o) setOffer(o)
+          else {
+            setOffer(null)
+            toast(errorMessage(e), 'error')
+          }
+        },
+      },
+    )
   return (
     <span className="row gap-xs">
-      {busy && <Loader2 size={14} className="spin" />}
+      {(busy || waiting) && <Loader2 size={14} className="spin" aria-label={waiting ? 'Waiting for room' : undefined} />}
       <Switch
-        checked={device.power === 'running'}
+        checked={device.power === 'running' || waiting}
         disabled={disabled}
-        label={device.power === 'running' ? `Turn ${device.name} off` : `Turn ${device.name} on`}
-        onChange={(on) =>
-          patch.mutate(
-            { id: device.id, req: { power: on ? 'running' : 'stopped' } },
-            { onError: (e) => toast(errorMessage(e), 'error') },
-          )
-        }
+        label={device.power === 'running' || waiting ? `Turn ${device.name} off` : `Turn ${device.name} on`}
+        onChange={(on) => run(on, false)}
       />
+      {offer && <PreemptDialog offer={offer} busy={busy} onClose={() => setOffer(null)} onConfirm={() => run(true, true)} />}
     </span>
   )
 }

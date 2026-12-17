@@ -11,6 +11,9 @@ import type {
   CreateUserRequest,
   CreatedToken,
   Device,
+  Folder,
+  FolderRequest,
+  Preemption,
   Info,
   Node,
   NodeEnrollment,
@@ -27,11 +30,19 @@ export const MOCK = import.meta.env.VITE_MOCK === '1'
 export class ApiError extends Error {
   status: number
   code: string
+  /** On 409 no_capacity: the running devices that could be stopped to make room. */
+  preemption?: Preemption
   constructor(status: number, body: ApiErrorBody) {
     super(body.error || `Request failed (${status})`)
     this.status = status
     this.code = body.code || 'internal'
+    this.preemption = body.preemption
   }
+}
+
+/** The preemption offer of an error, if stopping other devices would help. */
+export function preemptionOffer(e: unknown): Preemption | null {
+  return e instanceof ApiError && e.code === 'no_capacity' && e.preemption?.possible ? e.preemption : null
 }
 
 type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
@@ -106,6 +117,10 @@ export const api = {
   createOptions: () => request<CreateOptions>('GET', '/create-options'),
 
   devices: (all?: boolean) => request<Device[]>('GET', all === false ? '/devices?all=false' : '/devices'),
+  folders: (all?: boolean) => request<Folder[]>('GET', all ? '/folders?all=true' : '/folders'),
+  createFolder: (req: FolderRequest) => request<Folder>('POST', '/folders', req),
+  patchFolder: (id: string, req: FolderRequest) => request<Folder>('PATCH', `/folders/${id}`, req),
+  deleteFolder: (id: string) => request<void>('DELETE', `/folders/${id}`),
   device: (id: string) => request<Device>('GET', `/devices/${id}`),
   createDevice: (req: CreateDeviceRequest) => request<Device>('POST', '/devices', req),
   patchDevice: (id: string, req: PatchDeviceRequest) => request<Device>('PATCH', `/devices/${id}`, req),
@@ -138,7 +153,7 @@ export const api = {
   nodes: () => request<Node[]>('GET', '/nodes'),
   node: (id: string) => request<Node>('GET', `/nodes/${id}`),
   createNode: (name: string, address: string) => request<NodeEnrollment>('POST', '/nodes', { name, address }),
-  patchNode: (id: string, req: { name?: string; address?: string }) => request<Node>('PATCH', `/nodes/${id}`, req),
+  patchNode: (id: string, req: { name?: string; address?: string; ram_overcommit?: number | null }) => request<Node>('PATCH', `/nodes/${id}`, req),
   regenerateNodeToken: (id: string) => request<NodeEnrollment>('POST', `/nodes/${id}/token`),
   deleteNode: (id: string) => request<void>('DELETE', `/nodes/${id}`),
 

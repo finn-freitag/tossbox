@@ -758,6 +758,10 @@ func (s *Service) listDevices(ctx context.Context, p Principal, owner string, al
 	return out, nil
 }
 
+func samePriority(a, b *model.Priority) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
+}
+
 // ownerMaxTTL returns the device owner's TTL limit (0 = none).
 func (s *Service) ownerMaxTTL(ctx context.Context, d *store.Device) int {
 	u, err := s.store.GetUser(ctx, d.OwnerID)
@@ -813,21 +817,25 @@ func (s *Service) UpdateDevice(ctx context.Context, p Principal, id string, req 
 		}
 		org.SetTags, org.Tags = true, tags
 	}
-	if req.FolderID != nil {
+	if req.FolderID != nil && *req.FolderID != d.FolderID {
 		if _, err := s.folderForDevice(ctx, p, d.OwnerID, *req.FolderID); err != nil {
 			return nil, err
 		}
 		org.SetFolder, org.FolderID = true, *req.FolderID
 	}
 	if req.Priority != nil {
-		if d.Priority != nil && *d.Priority >= model.PriorityCritical && !p.IsAdmin() {
-			return nil, model.Errf(model.CodeForbidden, "only administrators can change the critical priority of a device")
-		}
-		pr, err := parseSettablePriority(p, *req.Priority)
+		// Parse without the admin check: it applies only to real changes (below).
+		pr, err := parseSettablePriority(Principal{User: &store.User{Role: model.RoleAdmin}}, *req.Priority)
 		if err != nil {
 			return nil, err
 		}
-		org.SetPriority, org.Priority = true, pr
+		if !samePriority(pr, d.Priority) {
+			// Only admins assign critical or change a critical device.
+			if (d.Priority != nil && *d.Priority >= model.PriorityCritical && !p.IsAdmin()) || (pr != nil && *pr >= model.PriorityCritical && !p.IsAdmin()) {
+				return nil, model.Errf(model.CodeForbidden, "only administrators can assign or change the critical priority")
+			}
+			org.SetPriority, org.Priority = true, pr
+		}
 	}
 	if req.Power != nil {
 		if err := s.checkNotMoving(ctx, d); err != nil {

@@ -36,7 +36,11 @@ function SettingsForm({ initial }: { initial: Settings }) {
   useEffect(() => setS(initial), [initial])
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((x) => ({ ...x, [k]: v }))
   const dirty = JSON.stringify(s) !== JSON.stringify(initial)
-  const invalid = s.password_length < 20 || s.ram_overcommit_ratio < 1 || s.cpu_overcommit_ratio < 1
+  const invalid =
+    s.password_length < 20 ||
+    s.ram_overcommit_ratio < 1 ||
+    s.cpu_overcommit_ratio < 1 ||
+    (!!s.memory_shedding && !((s.memory_shed_threshold_percent ?? 95) >= 50 && (s.memory_shed_threshold_percent ?? 95) <= 100))
 
   const save = async () => {
     setBusy(true)
@@ -92,12 +96,41 @@ function SettingsForm({ initial }: { initial: Settings }) {
               ))}
             </div>
           </Field>
+          <p className="muted small">
+            Only running devices count for a node's RAM and CPU and for a user's vCPU and RAM quota; stopped devices still count for storage and the machine quota. Starting a stopped
+            device checks that room again. A node can have its own RAM overcommit ratio (Nodes page); the ratio above is the default for the others.
+          </p>
+        </section>
+
+        <section className="card section">
+          <h2 className="section-title">Priorities and preemption</h2>
+          <p className="muted small">
+            When a node lacks RAM to start, create or resize a device, running devices with a lower priority can be stopped. Critical devices are never stopped automatically. Users can
+            always preempt their own lower-priority devices; admins can preempt anything below critical.
+          </p>
           <Toggle
-            label="Stopped devices keep their reservation"
-            hint="Guarantees a stopped device can start again. Off releases CPU and RAM while stopped."
-            checked={s.stopped_keeps_reservation}
-            onChange={(v) => set('stopped_keeps_reservation', v)}
+            label="Preempt devices of other users"
+            hint="Starting a device may also stop running devices of other users that have a strictly lower priority."
+            checked={!!s.cross_user_preemption}
+            onChange={(v) => set('cross_user_preemption', v)}
           />
+          <Toggle
+            label="Stop devices under host memory pressure"
+            hint="If a node's host RAM stays above the threshold for 60 s, its lowest-priority device is stopped (one at a time, with a pause), until it is below again."
+            checked={!!s.memory_shedding}
+            onChange={(v) => set('memory_shedding', v)}
+          />
+          {s.memory_shedding && (
+            <Field label="Threshold (% of the host's RAM)">
+              <input
+                type="number"
+                min={50}
+                max={100}
+                value={s.memory_shed_threshold_percent ?? 95}
+                onChange={(e) => set('memory_shed_threshold_percent', Number(e.target.value))}
+              />
+            </Field>
+          )}
         </section>
 
         <section className="card section">

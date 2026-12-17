@@ -23,6 +23,8 @@ export type NodeStatus = 'pending' | 'online' | 'offline'
 export interface ApiErrorBody {
   error: string
   code: string
+  /** 409 no_capacity: what could be stopped to make room. */
+  preemption?: Preemption
 }
 
 export interface Info {
@@ -180,6 +182,56 @@ export interface DeviceService {
   connect: string
 }
 
+/** Priority of a device or folder: decides what is stopped when a node lacks RAM. */
+export type Priority = 'low' | 'normal' | 'high' | 'critical'
+export const PRIORITIES: Priority[] = ['low', 'normal', 'high', 'critical']
+
+/** A folder as shown with a device (recipients only get the name). */
+export interface FolderRef {
+  id?: string
+  name: string
+  color?: string
+}
+
+export interface Folder {
+  id: string
+  owner: { id: string; username: string }
+  name: string
+  /** "#rrggbb" or empty. */
+  color: string
+  /** Default priority of the folder's devices (null = none). */
+  priority: Priority | null
+  sort_order: number
+  devices: number
+}
+
+export interface FolderRequest {
+  name?: string
+  color?: string
+  /** "" = none. */
+  priority?: Priority | ''
+  sort_order?: number
+}
+
+/** A running device that could be stopped to make room (409 no_capacity). */
+export interface PreemptCandidate {
+  id: string
+  name: string
+  hostname: string
+  owner: { id: string; username: string }
+  priority: Priority
+  ram_mb: number
+  vcpus: number
+  since: string
+}
+
+export interface Preemption {
+  possible: boolean
+  node?: { id: string; name: string }
+  candidates: PreemptCandidate[]
+  freed_ram_mb: number
+}
+
 export interface Device {
   id: string
   name: string
@@ -226,6 +278,16 @@ export interface Device {
   shares?: DeviceShare[]
   /** The owner's TTL limit (0 = none). */
   max_ttl_hours?: number
+  /** Folder (recipients only get the name), tags and priority. */
+  folder: FolderRef | null
+  tags: string[]
+  /** The device's own priority (null = from its folder, else normal). */
+  priority: Priority | null
+  effective_priority: Priority
+  /** Stopped to make room for another device. */
+  preempted: { at: string; reason: string } | null
+  /** Starts when the devices stopped for it have shut down. */
+  start_pending: { since: string; deadline: string } | null
 }
 
 export type ShareRole = 'viewer' | 'user' | 'manager'
@@ -318,6 +380,11 @@ export interface CreateDeviceRequest {
   params?: Record<string, string>
   network_policy?: NetworkPolicy
   gpu?: boolean
+  folder_id?: string
+  tags?: string[]
+  priority?: Priority
+  /** Stop running devices with a lower priority if no node has room. */
+  preempt?: boolean
 }
 
 export interface PatchDeviceRequest {
@@ -325,6 +392,12 @@ export interface PatchDeviceRequest {
   name?: string
   ttl_hours?: number
   allowlist?: string[]
+  tags?: string[]
+  /** "" = none. */
+  folder_id?: string
+  /** "" = inherit from the folder. */
+  priority?: Priority | ''
+  preempt?: boolean
 }
 
 export interface DriverCapabilities {
@@ -367,7 +440,11 @@ export interface Node {
   last_seen: string | null
   enrolled: boolean
   capabilities: NodeCapabilities | null
-  allocated: { vcpus: number; cpu_percent: number; ram_mb: number; storage_gb: number; devices: number }
+  /** Running devices count for RAM and CPU; stopped ones only for storage. */
+  allocated: { vcpus: number; cpu_percent: number; ram_mb: number; storage_gb: number; devices: number; stopped_ram_mb?: number }
+  /** The node's own RAM overcommit ratio (null = the global setting). */
+  ram_overcommit?: number | null
+  ram?: NodeRam
   /** Live values from the agent's heartbeat (every 15 s). */
   usage: {
     ram_used_mb: number // measured memory of running devices
@@ -377,6 +454,21 @@ export interface Node {
     host_storage_used_gb?: number
     host_storage_total_gb?: number
   } | null
+}
+
+export interface NodeRam {
+  limit_mb: number
+  /** The ratio in effect (1 = none). */
+  overcommit: number
+  overcommit_own: number | null
+  /** limit x overcommit: what running devices may reserve. */
+  allocatable_mb: number
+  allocated_mb: number
+  stopped_mb: number
+  /** Measured by the node. */
+  measured_mb: number
+  host_used_mb: number
+  host_total_mb: number
 }
 
 export interface NodeEnrollment {
@@ -391,7 +483,6 @@ export interface Settings {
   overcommit_cpu: boolean
   cpu_overcommit_ratio: number
   storage_accounting: 'provisioned' | 'actual'
-  stopped_keeps_reservation: boolean
   default_services: ServiceName[]
   password_length: number
   default_ttl_hours: number
@@ -404,6 +495,11 @@ export interface Settings {
   orphan_backup_retention_days?: number
   notify_block_private_targets?: boolean
   new_user_quota?: Quota
+  /** Starting a device may also stop lower-priority devices of other users. */
+  cross_user_preemption?: boolean
+  /** Stop the lowest-priority device of a node whose host RAM stays above the threshold. */
+  memory_shedding?: boolean
+  memory_shed_threshold_percent?: number
 }
 
 export interface CreateUserRequest {

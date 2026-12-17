@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { ArrowLeft, Pencil } from 'lucide-react'
-import { useDevice, usePatchDevice } from '../api/hooks'
-import type { Device } from '../api/types'
+import { useDevice, useMe, usePatchDevice } from '../api/hooks'
+import type { Device, Priority } from '../api/types'
 import { Backups } from '../components/Backups'
 import { MoveBanner, MoveButton, ResizeButton, ResizeState, SaveAsTemplateButton } from '../components/DeviceExtras'
 import { DeviceActions, Expiry, PasswordReset, PowerSwitch, ServiceRows } from '../components/DeviceParts'
+import { FolderChip, FolderSelect, PreemptionNotice, PriorityBadge, PrioritySelect, TagChips, TagInput } from '../components/Org'
 import { ExtendButtons } from '../components/Extend'
 import { ShareButton, SharedBadge } from '../components/Sharing'
 import { ErrorBox, Field, Loading, Modal, OsIcon, StateBadge, useToast } from '../components/ui'
@@ -41,6 +42,7 @@ export function DeviceDetailPage() {
       </div>
       {d.status_message && <p className="muted">{d.status_message}</p>}
       <MoveBanner device={d} />
+      <PreemptionNotice device={d} />
 
       <div className="detail-grid">
         <section className="card section">
@@ -61,6 +63,16 @@ export function DeviceDetailPage() {
             <dd>{d.node?.name ?? 'unscheduled'}</dd>
             <dt>Owner</dt>
             <dd>{d.owner.username}</dd>
+            <dt>Folder</dt>
+            <dd>{d.folder ? <FolderChip folder={d.folder} /> : <span className="muted">none</span>}</dd>
+            <dt>Priority</dt>
+            <dd>
+              <PriorityBadge priority={d.effective_priority ?? 'normal'} always />
+              {!d.priority && d.effective_priority !== 'normal' && <span className="muted small"> (from its folder)</span>}
+              {d.priority && d.folder && <span className="muted small"> (own setting)</span>}
+            </dd>
+            <dt>Tags</dt>
+            <dd>{(d.tags?.length ?? 0) > 0 ? <TagChips tags={d.tags} /> : <span className="muted">none</span>}</dd>
             <dt>Resources</dt>
             <dd>
               {d.resources.vcpus} vCPU{d.resources.cpu_cap_percent ? ` (cap ${d.resources.cpu_cap_percent}% of node)` : ''}, {fmtMB(d.resources.ram_mb)} RAM,{' '}
@@ -118,15 +130,26 @@ function EditButton({ device }: { device: Device }) {
   const [name, setName] = useState(device.name)
   const [ttl, setTtl] = useState(device.ttl_hours)
   const [allow, setAllow] = useState(device.allowlist.join('\n'))
+  const [tags, setTags] = useState(device.tags ?? [])
+  const [folderId, setFolderId] = useState(device.folder?.id ?? '')
+  const [priority, setPriority] = useState<Priority | ''>(device.priority ?? '')
   const patch = usePatchDevice()
   const toast = useToast()
+  const isAdmin = useMe().data?.role === 'admin'
   const save = () =>
     patch.mutate(
       {
         id: device.id,
         req: {
           name: name.trim(),
-          ...(can(device, 'owner') ? { ttl_hours: ttl } : {}),
+          ...(can(device, 'owner')
+            ? {
+                ttl_hours: ttl,
+                tags,
+                ...(folderId !== (device.folder?.id ?? '') ? { folder_id: folderId } : {}),
+                ...(priority !== (device.priority ?? '') ? { priority } : {}),
+              }
+            : { tags }),
           allowlist: allow
             .split(/[\s,]+/)
             .map((s) => s.trim())
@@ -149,6 +172,9 @@ function EditButton({ device }: { device: Device }) {
           setName(device.name)
           setTtl(device.ttl_hours)
           setAllow(device.allowlist.join('\n'))
+          setTags(device.tags ?? [])
+          setFolderId(device.folder?.id ?? '')
+          setPriority(device.priority ?? '')
           setOpen(true)
         }}
       >
@@ -177,6 +203,22 @@ function EditButton({ device }: { device: Device }) {
               <input type="number" min={0} value={ttl} onChange={(e) => setTtl(Math.max(0, Number(e.target.value) || 0))} />
             </Field>
           )}
+          {can(device, 'owner') && (
+            <>
+              <Field label="Folder">
+                <FolderSelect value={folderId} onChange={setFolderId} ownerId={device.owner.id} />
+              </Field>
+              <Field
+                label="Priority"
+                hint="Low devices are stopped first when a node runs out of RAM; a device only makes room for lower priorities. Critical (admins only) is never stopped automatically."
+              >
+                <PrioritySelect value={priority} onChange={setPriority} inheritLabel="from the folder (else normal)" disabled={device.priority === 'critical' && !isAdmin} />
+              </Field>
+            </>
+          )}
+          <Field label="Tags" hint="Free-form labels (a-z, 0-9, space, - _ .), at most 20.">
+            <TagInput value={tags} onChange={setTags} />
+          </Field>
           {device.exposure !== 'none' && (
             <Field label="IP allowlist" hint="CIDRs, one per line. Empty = everyone.">
               <textarea rows={3} value={allow} onChange={(e) => setAllow(e.target.value)} />

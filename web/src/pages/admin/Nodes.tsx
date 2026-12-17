@@ -93,9 +93,9 @@ function NodeCard({ n, onToken }: { n: Node; onToken: (e: NodeEnrollment) => voi
 
       {cap ? (
         <>
-          <h3 className="meters-title">Allocated to devices</h3>
+          <h3 className="meters-title">Allocated to running devices</h3>
           <div className="meters">
-            <Meter label="RAM" used={n.allocated.ram_mb} total={ramTotal} fmt={fmtMB} />
+            <Meter label={n.ram && n.ram.overcommit > 1 ? `RAM (limit ×${n.ram.overcommit} overcommit)` : 'RAM'} used={n.allocated.ram_mb} total={n.ram?.allocatable_mb || ramTotal} fmt={fmtMB} />
             <Meter label="CPU" used={n.allocated.cpu_percent} total={cpuTotal} fmt={(v) => `${v}%`} />
             <Meter label="Storage" used={n.allocated.storage_gb} total={storageTotal} fmt={fmtGB} />
           </div>
@@ -114,6 +114,14 @@ function NodeCard({ n, onToken }: { n: Node; onToken: (e: NodeEnrollment) => voi
                 )}
               </div>
             </>
+          )}
+          {n.ram && (
+            <p className="muted small meter-note">
+              RAM: {fmtMB(n.ram.allocated_mb)} reserved by running devices of {fmtMB(n.ram.limit_mb)} limit
+              {n.ram.overcommit > 1 && ` (${fmtMB(n.ram.allocatable_mb)} with ×${n.ram.overcommit} overcommit${n.ram.overcommit_own == null ? ', global setting' : ''})`}
+              {n.usage && n.status === 'online' && `, ${fmtMB(n.ram.measured_mb)} measured`}
+              {n.ram.stopped_mb > 0 && `; stopped devices reserve ${fmtMB(n.ram.stopped_mb)} that they need again when started`}.
+            </p>
           )}
           <p className="muted small">
             {n.allocated.devices} device{n.allocated.devices === 1 ? '' : 's'} · {n.allocated.vcpus} vCPU
@@ -247,12 +255,16 @@ function AddNode({ onClose, onCreated }: { onClose: () => void; onCreated: (e: N
 function EditNode({ n, onClose }: { n: Node; onClose: () => void }) {
   const [name, setName] = useState(n.name)
   const [address, setAddress] = useState(n.address)
+  // '' = use the global setting
+  const [overcommit, setOvercommit] = useState(n.ram_overcommit != null ? String(n.ram_overcommit) : '')
+  const ratio = overcommit === '' ? null : Number(overcommit)
+  const badRatio = ratio !== null && !(ratio >= 1 && ratio <= 8)
   const qc = useQueryClient()
   const toast = useToast()
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     try {
-      await api.patchNode(n.id, { name: name.trim(), address: address.trim() })
+      await api.patchNode(n.id, { name: name.trim(), address: address.trim(), ram_overcommit: ratio })
       qc.invalidateQueries({ queryKey: qk.nodes })
       toast('Node saved')
       onClose()
@@ -269,11 +281,20 @@ function EditNode({ n, onClose }: { n: Node; onClose: () => void }) {
         <Field label="Address">
           <input value={address} onChange={(e) => setAddress(e.target.value)} required />
         </Field>
+        <Field
+          label="RAM overcommit"
+          hint="Ratio of the node's RAM limit that running devices may reserve: 1 = no overcommit, 1.5 = 150%. Empty = the global setting. Stopped devices don't count."
+          error={badRatio ? 'Between 1 and 8' : undefined}
+        >
+          <input type="number" min={1} max={8} step={0.1} value={overcommit} placeholder="global" onChange={(e) => setOvercommit(e.target.value)} />
+        </Field>
         <div className="row end gap-sm">
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button className="btn btn-primary">Save</button>
+          <button className="btn btn-primary" disabled={badRatio}>
+            Save
+          </button>
         </div>
       </form>
     </Modal>

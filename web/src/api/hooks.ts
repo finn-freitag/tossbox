@@ -12,6 +12,7 @@ export const qk = {
   nodes: ['nodes'] as const,
   users: ['users'] as const,
   settings: ['settings'] as const,
+  folders: ['folders'] as const,
   tokens: ['tokens'] as const,
 }
 
@@ -19,6 +20,7 @@ export const useInfo = () => useQuery({ queryKey: qk.info, queryFn: api.info, st
 export const useMe = () => useQuery({ queryKey: qk.me, queryFn: api.me, retry: false })
 export const useDevices = () => useQuery({ queryKey: qk.devices, queryFn: () => api.devices() })
 export const useDevice = (id: string) => useQuery({ queryKey: qk.device(id), queryFn: () => api.device(id) })
+export const useFolders = (all = false) => useQuery({ queryKey: [...qk.folders, all], queryFn: () => api.folders(all) })
 export const useTemplates = () => useQuery({ queryKey: qk.templates, queryFn: api.templates })
 export const useCreateOptions = () => useQuery({ queryKey: qk.createOptions, queryFn: api.createOptions })
 export const useNodes = () => useQuery({ queryKey: qk.nodes, queryFn: api.nodes, refetchInterval: 30_000 })
