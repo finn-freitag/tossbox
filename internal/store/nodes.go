@@ -22,13 +22,16 @@ type Node struct {
 	CreatedAt      time.Time
 	// Draining: no new devices are scheduled on the node.
 	Draining bool
+	// RAMOvercommit is the node's own RAM overcommit ratio (nil = the
+	// global setting, 1 = off).
+	RAMOvercommit *float64
 }
 
-const nodeCols = `id, name, address, enrolled, cert_serial, token_expires_at, agent_version, last_seen, capabilities, usage, created_at, draining`
+const nodeCols = `id, name, address, enrolled, cert_serial, token_expires_at, agent_version, last_seen, capabilities, usage, created_at, draining, ram_overcommit`
 
 func scanNode(row interface{ Scan(...any) error }) (*Node, error) {
 	n := &Node{}
-	if err := row.Scan(&n.ID, &n.Name, &n.Address, &n.Enrolled, &n.CertSerial, &n.TokenExpiresAt, &n.AgentVersion, &n.LastSeen, &n.Capabilities, &n.Usage, &n.CreatedAt, &n.Draining); err != nil {
+	if err := row.Scan(&n.ID, &n.Name, &n.Address, &n.Enrolled, &n.CertSerial, &n.TokenExpiresAt, &n.AgentVersion, &n.LastSeen, &n.Capabilities, &n.Usage, &n.CreatedAt, &n.Draining, &n.RAMOvercommit); err != nil {
 		return nil, mapErr(err)
 	}
 	return n, nil
@@ -136,6 +139,19 @@ func (s *Store) DeleteNode(ctx context.Context, id string) error {
 		return ErrConflict
 	}
 	tag, err := s.pool.Exec(ctx, `DELETE FROM nodes WHERE id=$1`, id)
+	if err != nil {
+		return mapErr(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SetNodeRAMOvercommit sets the node's own RAM overcommit ratio (nil = use
+// the global setting).
+func (s *Store) SetNodeRAMOvercommit(ctx context.Context, id string, ratio *float64) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE nodes SET ram_overcommit=$2 WHERE id=$1`, id, ratio)
 	if err != nil {
 		return mapErr(err)
 	}

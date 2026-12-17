@@ -160,6 +160,8 @@ func (s *Service) pickMoveTarget(ctx context.Context, d *store.Device, src model
 		Family: d.TemplateFamily, Drivers: []string{d.Driver}, NodeID: target, Res: d.Res, Services: svcs,
 		NetworkPolicy: d.NetworkPolicy, GPU: d.GPU, Backend: deviceBackend(d.Params, d.TemplateSpec), NeedBackupArtifacts: true,
 		ExcludeNodes: []string{d.NodeID},
+		// A stopped device needs no RAM on the target (it does when started there).
+		Stopped: !d.Reserving(),
 	}
 	if src.Arch != "" {
 		req.Arch = []string{src.Arch}

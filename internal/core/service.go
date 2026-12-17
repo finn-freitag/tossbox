@@ -77,6 +77,8 @@ type Service struct {
 	settingsAt time.Time
 	// acc: notifications, action links (notifications.go).
 	acc *accounts
+	// shed: host memory pressure per node (preempt.go).
+	shed *shedder
 }
 
 // Deps are the service dependencies.
@@ -109,6 +111,7 @@ func New(d Deps) *Service {
 		link:  offlineLink{},
 		blobs: d.Artifacts, uploads: map[string]*Upload{}, reissued: map[string]time.Time{},
 	}
+	s.shed = newShedder()
 	s.initAccounts(d)
 	if s.events != nil {
 		s.events.SetNotifier(hookNotifier{s})
@@ -160,6 +163,7 @@ func (s *Service) Run(ctx context.Context) {
 			s.refreshNotifySettings(ctx)
 			s.NotifyExpiring(ctx)
 			s.expireDevices(ctx)
+			s.ProcessPendingStarts(ctx)
 			s.RunBackupSchedules(ctx)
 			s.RunArtifactMaintenance(ctx)
 		case <-gc.C:

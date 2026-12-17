@@ -26,6 +26,30 @@ type NodeAllocated struct {
 	RAMMB      int64   `json:"ram_mb"`
 	StorageGB  int64   `json:"storage_gb"`
 	Devices    int     `json:"devices"`
+	// StoppedRAMMB is the RAM of the stopped devices: not part of RAMMB
+	// (only running devices count), needed again when they start.
+	StoppedRAMMB int64 `json:"stopped_ram_mb"`
+}
+
+// NodeRAMView puts the node's RAM numbers side by side.
+type NodeRAMView struct {
+	// LimitMB is the node's RAM limit (the host's RAM if none is set).
+	LimitMB int64 `json:"limit_mb"`
+	// Overcommit is the ratio in effect (1 = none); OvercommitOwn is the
+	// node's own setting (null = the global one applies).
+	Overcommit    float64  `json:"overcommit"`
+	OvercommitOwn *float64 `json:"overcommit_own"`
+	// AllocatableMB is LimitMB x Overcommit: what devices may reserve.
+	AllocatableMB int64 `json:"allocatable_mb"`
+	// AllocatedMB is the RAM reserved by running devices.
+	AllocatedMB int64 `json:"allocated_mb"`
+	// StoppedMB is the RAM of stopped devices (not allocated).
+	StoppedMB int64 `json:"stopped_mb"`
+	// MeasuredMB is what the node measures devices using right now;
+	// HostUsedMB / HostTotalMB the whole host.
+	MeasuredMB  int64 `json:"measured_mb"`
+	HostUsedMB  int64 `json:"host_used_mb"`
+	HostTotalMB int64 `json:"host_total_mb"`
 }
 
 // NodeView is the admin API representation of a node.
@@ -42,6 +66,10 @@ type NodeView struct {
 	Usage        model.NodeUsage        `json:"usage"`
 	// Draining: no new devices are placed on the node.
 	Draining bool `json:"draining"`
+	// RAMOvercommit is the node's own RAM overcommit ratio (null = the
+	// global setting applies); RAM shows allocated vs. limit vs. measured.
+	RAMOvercommit *float64    `json:"ram_overcommit"`
+	RAM           NodeRAMView `json:"ram"`
 }
 
 // NodeTokenResponse is returned when creating a node or regenerating its token.
@@ -70,17 +98,26 @@ func (s *Service) nodeView(ctx context.Context, n *store.Node, st model.Settings
 func (s *Service) nodeViewWith(n *store.Node, devs []*store.Device, st model.Settings) *NodeView {
 	var loads []scheduler.DeviceLoad
 	for _, d := range devs {
-		loads = append(loads, scheduler.DeviceLoad{Driver: d.Driver, Res: d.Res, Stopped: d.Power == model.PowerStopped, LicensePool: d.LicensePool})
+		loads = append(loads, deviceLoad(d, nil))
 	}
 	snap := snapshot(n, loads, s.link.Online(n.ID))
 	a := snap.Allocated(st)
+	usage := parseUsage(n.Usage)
+	c := snap.Capacity(st)
+	limit := snap.Limits.RAMMB
+	if limit <= 0 {
+		limit = snap.HostRAMMB
+	}
 	return &NodeView{
 		ID: n.ID, Name: n.Name, Address: n.Address, Status: s.nodeStatus(n),
 		AgentVersion: n.AgentVersion, LastSeen: n.LastSeen, Enrolled: n.Enrolled,
-		Capabilities: parseCaps(n.Capabilities),
-		Allocated:    NodeAllocated{VCPUs: a.VCPUs, CPUPercent: a.CPUPercent, RAMMB: a.RAMMB, StorageGB: a.StorageGB, Devices: a.Devices},
-		Usage:        parseUsage(n.Usage),
-		Draining:     n.Draining,
+		Capabilities:  parseCaps(n.Capabilities),
+		Allocated:     NodeAllocated{VCPUs: a.VCPUs, CPUPercent: a.CPUPercent, RAMMB: a.RAMMB, StorageGB: a.StorageGB, Devices: a.Devices, StoppedRAMMB: a.StoppedRAMMB},
+		Usage:         usage,
+		Draining:      n.Draining,
+		RAMOvercommit: n.RAMOvercommit,
+		RAM: NodeRAMView{LimitMB: limit, Overcommit: snap.RAMRatio(st), OvercommitOwn: n.RAMOvercommit, AllocatableMB: c.RAMMB,
+			AllocatedMB: a.RAMMB, StoppedMB: a.StoppedRAMMB, MeasuredMB: usage.RAMUsedMB, HostUsedMB: usage.HostRAMUsedMB, HostTotalMB: snap.HostRAMMB},
 	}
 }
 
@@ -165,8 +202,22 @@ func (s *Service) CreateNode(ctx context.Context, p Principal, name, address str
 	return &NodeTokenResponse{Node: s.nodeView(ctx, n, st), EnrollmentToken: tok.String(), GRPCEndpoint: s.cfg.GRPCEndpoint}, nil
 }
 
-// UpdateNode changes name/address (admin).
-func (s *Service) UpdateNode(ctx context.Context, id string, name, address *string) (*NodeView, error) {
+// MaxRAMOvercommit bounds a node's RAM overcommit ratio.
+const MaxRAMOvercommit = 8.0
+
+// NodeUpdate holds the optional changes of PATCH /api/nodes/{id}.
+type NodeUpdate struct {
+	Name    *string
+	Address *string
+	// RAMOvercommit: Set changes the node's own ratio; a nil Ratio goes
+	// back to the global setting.
+	SetRAMOvercommit bool
+	RAMOvercommit    *float64
+}
+
+// UpdateNode changes name, address and RAM overcommit (admin).
+func (s *Service) UpdateNode(ctx context.Context, id string, u NodeUpdate) (*NodeView, error) {
+	name, address := u.Name, u.Address
 	n, err := s.getNode(ctx, id)
 	if err != nil {
 		return nil, err
@@ -181,11 +232,20 @@ func (s *Service) UpdateNode(ctx context.Context, id string, name, address *stri
 	if err := validateNode(nn, na); err != nil {
 		return nil, err
 	}
+	if u.SetRAMOvercommit && u.RAMOvercommit != nil && (*u.RAMOvercommit < 1 || *u.RAMOvercommit > MaxRAMOvercommit) {
+		return nil, model.Errf(model.CodeValidation, "ram_overcommit must be between 1 (off) and %g", MaxRAMOvercommit)
+	}
 	if err := s.store.UpdateNodeMeta(ctx, id, nn, na); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			return nil, model.Errf(model.CodeConflict, "a node named %q already exists", nn)
 		}
 		return nil, err
+	}
+	if u.SetRAMOvercommit {
+		if err := s.store.SetNodeRAMOvercommit(ctx, id, u.RAMOvercommit); err != nil {
+			return nil, err
+		}
+		s.store.Audit(ctx, "", "node.ram_overcommit", id, map[string]any{"ram_overcommit": u.RAMOvercommit})
 	}
 	s.SyncGateway(ctx)
 	return s.GetNode(ctx, id)
@@ -392,6 +452,9 @@ func (s *Service) NodeHeartbeat(ctx context.Context, nodeID string, hb *agentv1.
 	if err := s.store.TouchNode(ctx, nodeID, raw); err != nil {
 		s.log.Warn("heartbeat", "node", nodeID, "err", err)
 	}
+	if u := hb.GetUsage(); u != nil {
+		s.checkMemoryPressure(ctx, nodeID, model.NodeUsage{HostRAMUsedMB: u.GetHostRamUsedMb()})
+	}
 	s.publishNode(ctx, nodeID)
 }
 
@@ -456,6 +519,9 @@ func (s *Service) applyStatus(ctx context.Context, d *store.Device, st *agentv1.
 	if d2, err := s.store.GetDevice(ctx, d.ID); err == nil {
 		s.notifyStatus(ctx, d, d2, st.GetReady(), st.GetRestoreRevision())
 		s.publishDevice(ctx, d2)
+	}
+	if stoppedState(state) {
+		s.ProcessPendingStarts(ctx) // starts waiting for this device to stop
 	}
 }
 

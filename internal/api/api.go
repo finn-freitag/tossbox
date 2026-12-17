@@ -100,6 +100,11 @@ func (s *Server) Handler() http.Handler {
 	auth("DELETE /api/devices/{id}/backups/{backup}", s.deleteBackup)
 	auth("POST /api/devices/{id}/backups/{backup}/restore", s.restoreBackup)
 	auth("PUT /api/devices/{id}/backup-schedule", s.setBackupSchedule)
+	auth("GET /api/folders", s.listFolders)
+	auth("POST /api/folders", s.createFolder)
+	auth("GET /api/folders/{id}", s.getFolder)
+	auth("PATCH /api/folders/{id}", s.updateFolder)
+	auth("DELETE /api/folders/{id}", s.deleteFolder)
 	s.artifactRoutes(auth, admin)
 
 	admin("GET /api/nodes", s.listNodes)
@@ -211,7 +216,11 @@ func writeJSON(w http.ResponseWriter, status int, v any) error {
 
 func writeError(w http.ResponseWriter, err error) {
 	e := model.AsError(err)
-	writeJSON(w, e.Status(), map[string]string{"error": e.Msg, "code": e.Code})
+	body := map[string]any{"error": e.Msg, "code": e.Code}
+	for k, v := range e.Details {
+		body[k] = v
+	}
+	writeJSON(w, e.Status(), body)
 }
 
 func decode(r *http.Request, v any) error {

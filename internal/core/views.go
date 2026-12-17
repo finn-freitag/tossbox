@@ -101,6 +101,31 @@ type DeviceView struct {
 	Shares []store.DeviceShare `json:"shares,omitempty"`
 	// MaxTTLHours is the owner's TTL limit (0 = none); extending stops there.
 	MaxTTLHours int `json:"max_ttl_hours"`
+	// Folder of the device (null = none); share recipients only get its name.
+	Folder *FolderRef `json:"folder"`
+	Tags   []string   `json:"tags"`
+	// Priority is the device's own priority (null = inherited from its
+	// folder, else normal); EffectivePriority is what counts.
+	Priority          *model.Priority `json:"priority"`
+	EffectivePriority model.Priority  `json:"effective_priority"`
+	// Preempted: the device was stopped by preemption (null otherwise; it
+	// goes away when the device is started again).
+	Preempted *PreemptedView `json:"preempted"`
+	// StartPending: the device starts as soon as the devices stopped to make
+	// room for it have shut down (null otherwise).
+	StartPending *StartPendingView `json:"start_pending"`
+}
+
+// PreemptedView says that and why a device was stopped by preemption.
+type PreemptedView struct {
+	At     time.Time `json:"at"`
+	Reason string    `json:"reason"`
+}
+
+// StartPendingView is a start waiting for preempted devices to stop.
+type StartPendingView struct {
+	Since    time.Time `json:"since"`
+	Deadline time.Time `json:"deadline"`
 }
 
 // DeviceMoveView is the move state shown with a device.
@@ -175,6 +200,19 @@ func (s *Service) viewWith(d *store.Device, nodes map[string]nodeInfo) *DeviceVi
 	}
 	if v.License.Mode == "" {
 		v.License.Mode = "none"
+	}
+	v.Tags, v.Priority, v.EffectivePriority = d.Tags, d.Priority, d.EffectivePriority()
+	if v.Tags == nil {
+		v.Tags = []string{}
+	}
+	if d.FolderID != "" {
+		v.Folder = &FolderRef{ID: d.FolderID, Name: d.FolderName, Color: d.FolderColor}
+	}
+	if d.PreemptedAt != nil && d.Power == model.PowerStopped {
+		v.Preempted = &PreemptedView{At: *d.PreemptedAt, Reason: d.PreemptedReason}
+	}
+	if d.StartPendingSince != nil {
+		v.StartPending = &StartPendingView{Since: *d.StartPendingSince, Deadline: d.StartPendingSince.Add(StartPendingTimeout)}
 	}
 	v.Usage = DeviceUsage{StorageUsedMB: d.StorageUsedMB, UpdatedAt: d.UsageAt}
 	if d.State == "running" {
@@ -418,25 +456,23 @@ func (s *Service) nodeSnapshotsExcept(ctx context.Context, exceptDevice string) 
 		return nil, nil, err
 	}
 	byNode := map[string][]scheduler.DeviceLoad{}
-	moving := map[string]string{} // device -> target node
+	moving := map[string]*store.Move{} // device -> its running move
 	if moves, err := s.store.ListActiveMoves(ctx); err == nil {
 		for _, m := range moves {
-			moving[m.DeviceID] = m.TargetNodeID
+			moving[m.DeviceID] = m
 		}
 	}
 	for _, d := range devs {
 		if d.NodeID == "" || d.ID == exceptDevice {
 			continue
 		}
-		if t, ok := moving[d.ID]; ok && !d.Deleting {
-			byNode[t] = append(byNode[t], scheduler.DeviceLoad{
-				Driver: d.Driver, Res: d.Res, LicensePool: d.LicensePool, GPU: d.GPU,
-			})
+		m := moving[d.ID]
+		if m != nil && !d.Deleting {
+			t := deviceLoad(d, m)
+			byNode[m.TargetNodeID] = append(byNode[m.TargetNodeID], t)
 		}
 		// Deleting devices still occupy resources until the node destroyed them.
-		byNode[d.NodeID] = append(byNode[d.NodeID], scheduler.DeviceLoad{
-			Driver: d.Driver, Res: d.Res, Stopped: d.Power == model.PowerStopped, LicensePool: d.LicensePool, GPU: d.GPU,
-		})
+		byNode[d.NodeID] = append(byNode[d.NodeID], deviceLoad(d, m))
 	}
 	out := make([]scheduler.Node, 0, len(nodes))
 	for _, n := range nodes {
@@ -458,6 +494,9 @@ func snapshot(n *store.Node, devs []scheduler.DeviceLoad, online bool) scheduler
 		Devices:       devs,
 		LocalImages:   c.LocalImages,
 		Draining:      n.Draining,
+	}
+	if n.RAMOvercommit != nil {
+		sn.RAMOvercommit = *n.RAMOvercommit
 	}
 	for _, d := range c.Drivers {
 		sn.Drivers[d.Name] = scheduler.DriverCaps{Families: d.Families, Services: d.Services, FixedSlots: d.FixedSlots, Healthy: d.Healthy, Message: d.Message,

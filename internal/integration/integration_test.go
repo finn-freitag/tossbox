@@ -102,6 +102,7 @@ type env struct {
 	gw       *fakeGateway
 	svc      *core.Service
 	store    *store.Store
+	dbURL    string
 }
 
 // setup starts the dashboard against a fresh database; opts may adjust the
@@ -180,7 +181,7 @@ func setup(t *testing.T, opts ...func(*config.Config, *core.Deps)) *env {
 	srv := httptest.NewServer(api.New(svc, nil, log).Handler())
 	t.Cleanup(srv.Close)
 	jar, _ := cookiejar.New(nil)
-	return &env{t: t, api: srv, client: &http.Client{Jar: jar}, grpcAddr: ln.Addr().String(), ca: ca, gw: gw, svc: svc, store: st}
+	return &env{t: t, api: srv, client: &http.Client{Jar: jar}, grpcAddr: ln.Addr().String(), ca: ca, gw: gw, svc: svc, store: st, dbURL: dbURL}
 }
 
 // do performs an API request with the session cookie and CSRF header.
@@ -459,8 +460,18 @@ func TestEndToEnd(t *testing.T) {
 	if code := e.do("POST", "/api/devices", map[string]any{"name": "guacamole", "template_id": "debian-13"}, nil); code != 409 {
 		t.Fatalf("reserved: %d", code)
 	}
-	// Capacity: 16 GB node limit, 4 GB used -> 13 GB doesn't fit.
-	if code := e.do("POST", "/api/devices", map[string]any{"name": "big", "template_id": "debian-13", "resources": map[string]any{"ram_mb": 13000}}, nil); code != 503 {
+	// Capacity: 16 GB node limit, 4 GB used -> 13 GB doesn't fit; as an admin
+	// the caller could stop the running device (409 with candidates), but
+	// 20 GB never fits (503).
+	var noCap struct {
+		Code       string
+		Preemption struct{ Candidates []struct{ ID string } }
+	}
+	if code := e.do("POST", "/api/devices", map[string]any{"name": "big", "template_id": "debian-13", "resources": map[string]any{"ram_mb": 13000}}, &noCap); code != 409 ||
+		noCap.Code != "no_capacity" || len(noCap.Preemption.Candidates) != 1 || noCap.Preemption.Candidates[0].ID != dev.ID {
+		t.Fatalf("no capacity: %d %+v", code, noCap)
+	}
+	if code := e.do("POST", "/api/devices", map[string]any{"name": "big", "template_id": "debian-13", "resources": map[string]any{"ram_mb": 20000}}, nil); code != 503 {
 		t.Fatalf("no capacity: %d", code)
 	}
 

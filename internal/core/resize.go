@@ -25,6 +25,10 @@ type ResizeRequest struct {
 	CPUCapPercent *int   `json:"cpu_cap_percent"`
 	// Apply: auto (default), next_restart or restart.
 	Apply string `json:"apply"`
+	// Preempt: stop running devices with a lower priority if the node
+	// lacks the RAM for the new size (see 409 no_capacity). A live resize
+	// may report a transient error until they have shut down.
+	Preempt bool `json:"preempt"`
 }
 
 // ResizeView is the resize state of a device (part of DeviceView).
@@ -145,20 +149,32 @@ func (s *Service) ResizeDevice(ctx context.Context, p Principal, id string, req 
 	if err != nil {
 		return nil, err
 	}
-	// The device itself is replaced, not added.
+	// The device itself is replaced, not added. Stopped devices add no
+	// vCPUs and RAM to the quota (see usageOf).
 	usage.Machines--
-	usage.VCPUs -= d.Res.VCPUs
-	usage.RAMMB -= d.Res.RAMMB
+	if d.Reserving() {
+		usage.VCPUs -= d.Res.VCPUs
+		usage.RAMMB -= d.Res.RAMMB
+	}
 	usage.StorageGB -= d.Res.StorageGB
-	if err := scheduler.CheckQuota(owner.Quota, usage, scheduler.QuotaRequest{Res: nr, TTLHours: max(d.TTLHours, 1)}); err != nil {
+	if err := scheduler.CheckQuota(owner.Quota, usage, scheduler.QuotaRequest{Res: nr, Stopped: !d.Reserving(), TTLHours: max(d.TTLHours, 1)}); err != nil {
 		if e := model.AsError(err); !strings.Contains(e.Msg, "ttl_hours") {
 			return nil, err
 		}
 	}
-	if why, err := s.fitsOnOwnNode(ctx, d, nr); err != nil {
+	victims, why, err := s.fitsOnOwnNode(ctx, p, d, nr)
+	if err != nil {
 		return nil, err
-	} else if why != "" {
-		return nil, model.Errf(model.CodeNoCapacity, "the node %s can't fit the new size: %s", n.Name, why)
+	}
+	if why != "" {
+		msg := "the node " + n.Name + " can't fit the new size: " + why
+		if len(victims) == 0 {
+			return nil, model.Errf(model.CodeNoCapacity, "%s", msg)
+		}
+		if !req.Preempt {
+			return nil, s.preemptionError(ctx, msg, d.NodeID, victims, true)
+		}
+		s.stopPreempted(ctx, p.User.ID, victims, "stopped to make room for resizing "+d.Name)
 	}
 	if err := s.store.UpdateResources(ctx, d.ID, nr, restart); err != nil {
 		return nil, notFoundAsDeleting(err)
@@ -172,20 +188,32 @@ func (s *Service) ResizeDevice(ctx context.Context, p Principal, id string, req 
 }
 
 // fitsOnOwnNode re-runs the scheduler's capacity check for new resources
-// of a device on its node, without counting the device itself.
-func (s *Service) fitsOnOwnNode(ctx context.Context, d *store.Device, r model.Resources) (string, error) {
+// of a device on its node, without counting the device itself. If they
+// don't fit, it returns why and the devices the caller could stop to make
+// room (none if that wouldn't help). A stopped device needs no RAM and CPU.
+func (s *Service) fitsOnOwnNode(ctx context.Context, p Principal, d *store.Device, r model.Resources) (victims []scheduler.DeviceLoad, why string, err error) {
 	st, err := s.store.GetSettings(ctx)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	snaps, _, err := s.nodeSnapshotsExcept(ctx, d.ID)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	for _, n := range snaps {
-		if n.ID == d.NodeID {
-			return scheduler.Fit(n, d.Driver, scheduler.Request{Res: r, GPU: false}, st), nil
+		if n.ID != d.NodeID {
+			continue
 		}
+		check := func(m scheduler.Node) string {
+			return scheduler.Fit(m, d.Driver, scheduler.Request{Res: r, Stopped: !d.Reserving()}, st)
+		}
+		if why = check(n); why == "" {
+			return nil, "", nil
+		}
+		if v, _, ok := scheduler.PlanPreemption(n, s.preemptor(p, d.EffectivePriority(), st), check); ok {
+			victims = v
+		}
+		return victims, why, nil
 	}
-	return "node not found", nil
+	return nil, "node not found", nil
 }

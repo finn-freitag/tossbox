@@ -48,6 +48,16 @@ type CreateDeviceRequest struct {
 	// GPU: share the node's GPU with the device. nil = the template's
 	// default (param "gpu": required / recommended).
 	GPU *bool `json:"gpu"`
+	// FolderID puts the device into one of the caller's folders.
+	FolderID string `json:"folder_id"`
+	// Tags are free-form labels (see NormalizeTags).
+	Tags []string `json:"tags"`
+	// Priority: low, normal, high or critical (admins only); empty = the
+	// folder's default, else normal.
+	Priority string `json:"priority"`
+	// Preempt allows stopping running devices with a lower priority if no
+	// node has room (see 409 no_capacity).
+	Preempt bool `json:"preempt"`
 }
 
 // LicenseRequest selects the Windows license option.
@@ -309,6 +319,24 @@ func (s *Service) createDevice(ctx context.Context, p Principal, req CreateDevic
 	if req.Power != model.PowerRunning && req.Power != model.PowerStopped {
 		return nil, model.Errf(model.CodeValidation, "power must be running or stopped")
 	}
+	folder, err := s.folderForDevice(ctx, p, u.ID, req.FolderID)
+	if err != nil {
+		return nil, err
+	}
+	tags, err := NormalizeTags(req.Tags)
+	if err != nil {
+		return nil, err
+	}
+	ownPrio, err := parseSettablePriority(p, req.Priority)
+	if err != nil {
+		return nil, err
+	}
+	var folderPrio *model.Priority
+	if folder != nil {
+		folderPrio = folder.Priority
+	}
+	effPrio := model.ResolvePriority(ownPrio, folderPrio)
+	stopped := req.Power == model.PowerStopped
 
 	// --- quota, scheduling, allocation (serialized)
 	s.createMu.Lock()
@@ -318,7 +346,7 @@ func (s *Service) createDevice(ctx context.Context, p Principal, req CreateDevic
 	if err != nil {
 		return nil, err
 	}
-	if err := scheduler.CheckQuota(u.Quota, usage, scheduler.QuotaRequest{Res: resources, TTLHours: req.TTLHours}); err != nil {
+	if err := scheduler.CheckQuota(u.Quota, usage, scheduler.QuotaRequest{Res: resources, TTLHours: req.TTLHours, Stopped: stopped}); err != nil {
 		return nil, err
 	}
 	snaps, _, err := s.nodeSnapshots(ctx)
@@ -338,7 +366,7 @@ func (s *Service) createDevice(ctx context.Context, p Principal, req CreateDevic
 	sreq := scheduler.Request{
 		Family: tpl.Family, Arch: tpl.Arch, Drivers: drivers, NodeID: req.NodeID,
 		Res: resources, Services: services, WantServices: wantServices, Supported: tpl.SupportedServices, LicensePool: licensePool,
-		NetworkPolicy: req.NetworkPolicy, GPU: wantGPU, Images: map[string]string{},
+		NetworkPolicy: req.NetworkPolicy, GPU: wantGPU, Images: map[string]string{}, Stopped: stopped,
 		Backend: origin.Backend, NeedBackupArtifacts: origin.NeedBackupArtifacts, NeedImageCapture: origin.NeedImageCapture,
 	}
 	if origin.RestoreArtifactID == "" {
@@ -364,8 +392,18 @@ func (s *Service) createDevice(ctx context.Context, p Principal, req CreateDevic
 		sreq.GPU, wantGPU = false, false
 		place, err = scheduler.Pick(snaps, sreq, st)
 	}
+	var victims []scheduler.DeviceLoad
+	if err != nil && !stopped {
+		// No node has room: maybe one has if devices with a lower priority stop.
+		if pl, v, perr := scheduler.PickWithPreemption(snaps, sreq, st, s.preemptor(p, effPrio, st)); perr == nil {
+			place, victims, err = pl, v, nil
+		}
+	}
 	if err != nil {
 		return nil, err
+	}
+	if len(victims) > 0 && !req.Preempt {
+		return nil, s.preemptionError(ctx, "no node has room for "+req.Name, place.NodeID, victims, true)
 	}
 	if req.Services == nil {
 		for _, sn := range snaps {
@@ -450,6 +488,15 @@ func (s *Service) createDevice(ctx context.Context, p Principal, req CreateDevic
 		Username: tpl.DefaultUser, PasswordEnc: pwEnc, SSHKeys: u.SSHKeys, ADBKeys: u.ADBKeys, Params: req.Params,
 		TTLHours: req.TTLHours, ExpiresAt: expires, Revision: 1,
 		NetworkPolicy: req.NetworkPolicy, GPU: wantGPU,
+		FolderID: req.FolderID, Tags: tags, Priority: ownPrio,
+	}
+	if len(victims) > 0 {
+		// The device starts when the devices stopped for it have shut down.
+		now := time.Now()
+		d.Power, d.StartPendingSince = model.PowerStopped, &now
+		for _, v := range victims {
+			d.StartWaitsFor = append(d.StartWaitsFor, v.ID)
+		}
 	}
 	if origin.Username != "" {
 		d.Username = origin.Username
@@ -482,6 +529,13 @@ func (s *Service) createDevice(ctx context.Context, p Principal, req CreateDevic
 	s.pushDevice(d)
 	s.SyncGateway(ctx)
 	s.store.Audit(ctx, u.ID, "device.create", d.ID, map[string]any{"hostname": d.Hostname, "template": tpl.ID, "node": place.NodeID, "driver": place.Driver})
+	if len(victims) > 0 {
+		s.stopPreempted(ctx, u.ID, victims, "stopped to make room for "+d.Name)
+		s.ProcessPendingStarts(ctx)
+		if d2, err := s.store.GetDevice(ctx, d.ID); err == nil {
+			d = d2
+		}
+	}
 	s.log.Info("device created", "device", d.ID, "hostname", host, "node", place.NodeID, "driver", place.Driver)
 	return s.publishDevice(ctx, d), nil
 }
@@ -577,9 +631,13 @@ func usageOf(devs []*store.Device) model.Usage {
 		if d.Deleting {
 			continue
 		}
+		// Machines and storage count every device; vCPUs and RAM only the
+		// ones that are on (or about to start).
 		u.Machines++
-		u.VCPUs += d.Res.VCPUs
-		u.RAMMB += d.Res.RAMMB
+		if d.Reserving() {
+			u.VCPUs += d.Res.VCPUs
+			u.RAMMB += d.Res.RAMMB
+		}
 		u.StorageGB += d.Res.StorageGB
 		if d.Driver == "usb-phone" {
 			u.Phones++
@@ -611,7 +669,48 @@ func (s *Service) DeviceView(ctx context.Context, p Principal, id string) (*Devi
 // ListDevices returns devices visible to the principal: their own and the
 // ones shared with them (marked shared). Admins see all devices unless
 // all=false; owner filters by user.
-func (s *Service) ListDevices(ctx context.Context, p Principal, owner string, all bool) ([]*DeviceView, error) {
+//
+// A DeviceFilter narrows the list by folder and tags.
+func (s *Service) ListDevices(ctx context.Context, p Principal, owner string, all bool, f ...DeviceFilter) ([]*DeviceView, error) {
+	out, err := s.listDevices(ctx, p, owner, all)
+	if err != nil || len(f) == 0 {
+		return out, err
+	}
+	return f[0].apply(out)
+}
+
+// DeviceFilter selects devices by folder and tags (all given tags must match).
+type DeviceFilter struct {
+	// Folder is a folder ID or name (case-insensitive); "none" = unfiled.
+	Folder string
+	Tags   []string
+}
+
+func (f DeviceFilter) apply(in []*DeviceView) ([]*DeviceView, error) {
+	tags, err := NormalizeTags(f.Tags)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*DeviceView, 0, len(in))
+	for _, v := range in {
+		if f.Folder != "" {
+			switch {
+			case strings.EqualFold(f.Folder, "none"):
+				if v.Folder != nil {
+					continue
+				}
+			case v.Folder == nil || (v.Folder.ID != f.Folder && !strings.EqualFold(v.Folder.Name, f.Folder)):
+				continue
+			}
+		}
+		if !slices.ContainsFunc(tags, func(t string) bool { return !slices.Contains(v.Tags, t) }) {
+			out = append(out, v)
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) listDevices(ctx context.Context, p Principal, owner string, all bool) ([]*DeviceView, error) {
 	filter := p.User.ID
 	if p.IsAdmin() {
 		filter = owner
@@ -674,16 +773,28 @@ type UpdateDeviceRequest struct {
 	Name      *string   `json:"name"`
 	TTLHours  *int      `json:"ttl_hours"`
 	Allowlist *[]string `json:"allowlist"`
+	// Tags replace the device's tags (manager).
+	Tags *[]string `json:"tags"`
+	// FolderID moves the device into a folder of its owner; "" takes it out
+	// (owner).
+	FolderID *string `json:"folder_id"`
+	// Priority: low, normal, high, critical (admins only); "" = inherit
+	// from the folder (owner).
+	Priority *string `json:"priority"`
+	// Preempt: with power "running", stop running devices with a lower
+	// priority if the node lacks room (see 409 no_capacity).
+	Preempt bool `json:"preempt"`
 }
 
 // UpdateDevice applies a PATCH.
 func (s *Service) UpdateDevice(ctx context.Context, p Principal, id string, req UpdateDeviceRequest) (*DeviceView, error) {
-	// power: user; name and allowlist: manager; ttl_hours: owner.
+	// power: user; name, allowlist and tags: manager; ttl_hours, folder
+	// and priority: owner.
 	need := RoleUser
-	if req.Name != nil || req.Allowlist != nil {
+	if req.Name != nil || req.Allowlist != nil || req.Tags != nil {
 		need = RoleManager
 	}
-	if req.TTLHours != nil {
+	if req.TTLHours != nil || req.FolderID != nil || req.Priority != nil {
 		need = RoleOwner
 	}
 	d, role, err := s.AuthorizeDevice(ctx, p, id, need)
@@ -694,6 +805,30 @@ func (s *Service) UpdateDevice(ctx context.Context, p Principal, id string, req 
 		return nil, model.Errf(model.CodeConflict, "device is being deleted")
 	}
 	var up store.DeviceUpdate
+	var org store.OrgUpdate
+	if req.Tags != nil {
+		tags, err := NormalizeTags(*req.Tags)
+		if err != nil {
+			return nil, err
+		}
+		org.SetTags, org.Tags = true, tags
+	}
+	if req.FolderID != nil {
+		if _, err := s.folderForDevice(ctx, p, d.OwnerID, *req.FolderID); err != nil {
+			return nil, err
+		}
+		org.SetFolder, org.FolderID = true, *req.FolderID
+	}
+	if req.Priority != nil {
+		if d.Priority != nil && *d.Priority >= model.PriorityCritical && !p.IsAdmin() {
+			return nil, model.Errf(model.CodeForbidden, "only administrators can change the critical priority of a device")
+		}
+		pr, err := parseSettablePriority(p, *req.Priority)
+		if err != nil {
+			return nil, err
+		}
+		org.SetPriority, org.Priority = true, pr
+	}
 	if req.Power != nil {
 		if err := s.checkNotMoving(ctx, d); err != nil {
 			return nil, err
@@ -701,7 +836,20 @@ func (s *Service) UpdateDevice(ctx context.Context, p Principal, id string, req 
 		if *req.Power != model.PowerRunning && *req.Power != model.PowerStopped {
 			return nil, model.Errf(model.CodeValidation, "power must be running or stopped")
 		}
-		up.Power = req.Power
+		switch {
+		case *req.Power == model.PowerRunning && d.Power == model.PowerStopped && !d.RestartPending:
+			// Checks the owner's quota and the node's RAM; may queue the
+			// start behind a preemption (answered with 409 otherwise).
+			if _, err := s.startDevice(ctx, p, d, req.Preempt); err != nil {
+				return nil, err
+			}
+		case *req.Power == model.PowerStopped && d.StartPendingSince != nil:
+			if _, err := s.store.CancelStart(ctx, d.ID); err != nil {
+				return nil, err
+			}
+		default:
+			up.Power = req.Power
+		}
 	}
 	if req.Name != nil {
 		n := strings.TrimSpace(*req.Name)
@@ -740,13 +888,19 @@ func (s *Service) UpdateDevice(ctx context.Context, p Principal, id string, req 
 	if err := s.store.UpdateDevice(ctx, d.ID, up); err != nil {
 		return nil, err
 	}
+	if org.SetFolder || org.SetTags || org.SetPriority {
+		if err := s.store.UpdateDeviceOrg(ctx, d.ID, org); err != nil {
+			return nil, err
+		}
+		s.store.Audit(ctx, p.User.ID, "device.organize", d.ID, map[string]any{"folder": req.FolderID, "tags": req.Tags, "priority": req.Priority})
+	}
 	d, err = s.store.GetDevice(ctx, d.ID)
 	if err != nil {
 		return nil, err
 	}
 	if req.Power != nil {
 		s.pushDevice(d)
-		s.store.Audit(ctx, p.User.ID, "device.power", d.ID, map[string]any{"power": d.Power})
+		s.store.Audit(ctx, p.User.ID, "device.power", d.ID, map[string]any{"power": *req.Power, "pending": d.StartPendingSince != nil})
 	}
 	if req.Allowlist != nil {
 		s.SyncGateway(ctx)

@@ -79,10 +79,29 @@ type Device struct {
 	ResizeError      string
 	// RestartPending: stop and start the device again (apply a resize now).
 	RestartPending bool
-	Deleting       bool
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	Services       []Service
+	// Folder (FolderID "" = none) with the folder's name, colour and
+	// default priority, joined.
+	FolderID       string
+	FolderName     string
+	FolderColor    string
+	FolderPriority *model.Priority
+	Tags           []string
+	// Priority is the device's own priority (nil = the folder's default).
+	Priority *model.Priority
+	// PowerChangedAt: when the desired power state last changed.
+	PowerChangedAt time.Time
+	// Preempted: the device was stopped to make room for another one.
+	PreemptedAt     *time.Time
+	PreemptedReason string
+	// StartPendingSince: a start waits for the devices in StartWaitsFor
+	// (stopped by preemption) to stop. The device counts as running for
+	// capacity while Power is still stopped.
+	StartPendingSince *time.Time
+	StartWaitsFor     []string
+	Deleting          bool
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	Services          []Service
 }
 
 // Service returns the named service or nil.
@@ -112,12 +131,16 @@ const deviceSelect = `SELECT d.id, d.owner_id, u.username, coalesce(d.node_id::t
 	          ORDER BY b.created_at, b.id) FROM device_backups b WHERE b.device_id = d.id), '[]'),
 	coalesce((SELECT json_agg(json_build_array(s.name, s.internal_port, s.public_port) ORDER BY s.public_port)
 	          FROM device_services s WHERE s.device_id = d.id), '[]'),
-	d.backup_export, coalesce(d.restore_artifact_id::text, ''), d.applied_resources, d.resources_pending, d.resize_error, d.restart_pending
-	FROM devices d JOIN users u ON u.id = d.owner_id LEFT JOIN license_leases l ON l.device_id = d.id`
+	d.backup_export, coalesce(d.restore_artifact_id::text, ''), d.applied_resources, d.resources_pending, d.resize_error, d.restart_pending,
+	coalesce(d.folder_id::text, ''), coalesce(f.name, ''), coalesce(f.color, ''), f.priority, d.tags, d.priority,
+	d.power_changed_at, d.preempted_at, d.preempted_reason, d.start_pending_since, d.start_waits_for::text[]
+	FROM devices d JOIN users u ON u.id = d.owner_id LEFT JOIN license_leases l ON l.device_id = d.id
+	LEFT JOIN device_folders f ON f.id = d.folder_id`
 
 func scanDevice(row interface{ Scan(...any) error }) (*Device, error) {
 	d := &Device{}
 	var svcs [][]any
+	var folderPrio, prio *int16
 	err := row.Scan(&d.ID, &d.OwnerID, &d.OwnerName, &d.NodeID, &d.Driver, &d.TemplateID, &d.TemplateName,
 		&d.TemplateFamily, &d.TemplateSpec, &d.Name, &d.Hostname, &d.Res.VCPUs, &d.Res.CPUCapPercent, &d.Res.RAMMB, &d.Res.StorageGB, &d.Power,
 		&d.State, &d.Ready, &d.StatusMessage, &d.InternalIP, &d.StorageUsedMB, &d.Exposure, &d.Allowlist, &d.LicenseMode,
@@ -126,9 +149,15 @@ func scanDevice(row interface{ Scan(...any) error }) (*Device, error) {
 		&d.PasswordRevision, &d.PasswordAppliedRevision, &d.PasswordError,
 		&d.RestoreRevision, &d.RestoreBackupID, &d.RestoreAppliedRevision, &d.RestoreError,
 		&d.BackupIntervalHours, &d.BackupKeep, &d.BackupNextAt, &d.Backups, &svcs,
-		&d.BackupExport, &d.RestoreArtifactID, &d.AppliedRes, &d.ResourcesPending, &d.ResizeError, &d.RestartPending)
+		&d.BackupExport, &d.RestoreArtifactID, &d.AppliedRes, &d.ResourcesPending, &d.ResizeError, &d.RestartPending,
+		&d.FolderID, &d.FolderName, &d.FolderColor, &folderPrio, &d.Tags, &prio,
+		&d.PowerChangedAt, &d.PreemptedAt, &d.PreemptedReason, &d.StartPendingSince, &d.StartWaitsFor)
 	if err != nil {
 		return nil, mapErr(err)
+	}
+	d.FolderPriority, d.Priority = prioFromDB(folderPrio), prioFromDB(prio)
+	if d.Tags == nil {
+		d.Tags = []string{}
 	}
 	for _, s := range svcs {
 		if len(s) != 3 {
@@ -146,6 +175,33 @@ func scanDevice(row interface{ Scan(...any) error }) (*Device, error) {
 		d.Params = map[string]string{}
 	}
 	return d, nil
+}
+
+func prioFromDB(v *int16) *model.Priority {
+	if v == nil {
+		return nil
+	}
+	p := model.Priority(*v)
+	return &p
+}
+
+func prioToDB(p *model.Priority) *int16 {
+	if p == nil {
+		return nil
+	}
+	v := int16(*p)
+	return &v
+}
+
+// EffectivePriority is the device's own priority, else its folder's, else normal.
+func (d *Device) EffectivePriority() model.Priority {
+	return model.ResolvePriority(d.Priority, d.FolderPriority)
+}
+
+// Reserving reports whether the device counts as running for a node's RAM
+// and CPU: it is on, being restarted, or waits for room to start.
+func (d *Device) Reserving() bool {
+	return d.Power == model.PowerRunning || d.RestartPending || d.StartPendingSince != nil
 }
 
 func (s *Store) queryDevices(ctx context.Context, where string, args ...any) ([]*Device, error) {
@@ -235,16 +291,19 @@ func (s *Store) InsertDevice(ctx context.Context, d *Device) error {
 		if d.Params == nil {
 			d.Params = map[string]string{}
 		}
+		d.Tags = nonNilStrings(d.Tags)
 		err := tx.QueryRow(ctx, `INSERT INTO devices (id, owner_id, node_id, driver, template_id, template_name, template_family,
 			template_spec, name, hostname, vcpus, cpu_cap_percent, ram_mb, storage_gb, power, state, status_message, exposure, allowlist,
 			license_mode, license_key_enc, username, password_enc, ssh_keys, params, ttl_hours, expires_at, revision, adb_keys, network_policy, gpu,
-			restore_revision, restore_artifact_id, password_revision)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34)
+			restore_revision, restore_artifact_id, password_revision, folder_id, tags, priority, start_pending_since, start_waits_for)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,
+			$35,$36,$37,$38,$39::text[]::uuid[])
 			RETURNING created_at, updated_at`,
 			d.ID, d.OwnerID, node, d.Driver, d.TemplateID, d.TemplateName, d.TemplateFamily, d.TemplateSpec, d.Name, d.Hostname,
 			d.Res.VCPUs, d.Res.CPUCapPercent, d.Res.RAMMB, d.Res.StorageGB, d.Power, d.State, d.StatusMessage, d.Exposure, d.Allowlist,
 			d.LicenseMode, d.LicenseKeyEnc, d.Username, d.PasswordEnc, d.SSHKeys, d.Params, d.TTLHours, d.ExpiresAt, d.Revision, d.ADBKeys, d.NetworkPolicy, d.GPU,
 			d.RestoreRevision, nullID(d.RestoreArtifactID), d.PasswordRevision,
+			nullID(d.FolderID), d.Tags, prioToDB(d.Priority), d.StartPendingSince, nonNilStrings(d.StartWaitsFor),
 		).Scan(&d.CreatedAt, &d.UpdatedAt)
 		if err != nil {
 			return mapErr(err)
@@ -318,6 +377,7 @@ func (s *Store) UpdateDevice(ctx context.Context, id string, u DeviceUpdate) err
 	if u.Name != nil {
 		d.Name = *u.Name
 	}
+	powerChanged := u.Power != nil && *u.Power != d.Power
 	if u.Power != nil {
 		d.Power = *u.Power
 	}
@@ -332,7 +392,13 @@ func (s *Store) UpdateDevice(ctx context.Context, id string, u DeviceUpdate) err
 	}
 	// A manual power change ends a pending restart (resize).
 	_, err = s.pool.Exec(ctx, `UPDATE devices SET name=$2, power=$3, ttl_hours=$4, expires_at=$5, allowlist=$6,
-		restart_pending = restart_pending AND power = $3, revision=revision+1, updated_at=now() WHERE id=$1`, id, d.Name, d.Power, d.TTLHours, d.ExpiresAt, d.Allowlist)
+		restart_pending = restart_pending AND power = $3,
+		power_changed_at = CASE WHEN $7 THEN now() ELSE power_changed_at END,
+		preempted_at = CASE WHEN $7 THEN NULL ELSE preempted_at END,
+		preempted_reason = CASE WHEN $7 THEN '' ELSE preempted_reason END,
+		start_pending_since = CASE WHEN $7 THEN NULL ELSE start_pending_since END,
+		start_waits_for = CASE WHEN $7 THEN '{}' ELSE start_waits_for END,
+		revision=revision+1, updated_at=now() WHERE id=$1`, id, d.Name, d.Power, d.TTLHours, d.ExpiresAt, d.Allowlist, powerChanged)
 	return mapErr(err)
 }
 
@@ -376,6 +442,13 @@ func (s *Store) UpdateResources(ctx context.Context, id string, r model.Resource
 		return ErrNotFound
 	}
 	return nil
+}
+
+func nonNilStrings(l []string) []string {
+	if l == nil {
+		return []string{}
+	}
+	return l
 }
 
 // FinishRestart starts a device that was stopped for a restart.

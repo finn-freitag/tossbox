@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -42,7 +43,14 @@ func (s *Server) createOptions(w http.ResponseWriter, r *http.Request) error {
 func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
 	all := q.Get("all") != "false"
-	d, err := s.core.ListDevices(r.Context(), principal(r), q.Get("owner"), all)
+	f := core.DeviceFilter{Tags: q["tag"]}
+	if q.Has("folder") {
+		f.Folder = q.Get("folder")
+		if f.Folder == "" {
+			f.Folder = "none"
+		}
+	}
+	d, err := s.core.ListDevices(r.Context(), principal(r), q.Get("owner"), all, f)
 	if err != nil {
 		return err
 	}
@@ -216,11 +224,24 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		Name    *string `json:"name"`
 		Address *string `json:"address"`
+		// ram_overcommit: a ratio >= 1, or null for the global setting.
+		RAMOvercommit json.RawMessage `json:"ram_overcommit"`
 	}
 	if err := decode(r, &req); err != nil {
 		return err
 	}
-	n, err := s.core.UpdateNode(r.Context(), r.PathValue("id"), req.Name, req.Address)
+	u := core.NodeUpdate{Name: req.Name, Address: req.Address}
+	if req.RAMOvercommit != nil {
+		u.SetRAMOvercommit = true
+		if string(req.RAMOvercommit) != "null" {
+			var v float64
+			if err := json.Unmarshal(req.RAMOvercommit, &v); err != nil {
+				return model.Errf(model.CodeValidation, "ram_overcommit must be a number or null")
+			}
+			u.RAMOvercommit = &v
+		}
+	}
+	n, err := s.core.UpdateNode(r.Context(), r.PathValue("id"), u)
 	if err != nil {
 		return err
 	}
@@ -362,4 +383,55 @@ func (s *Server) eventsHandler(w http.ResponseWriter, r *http.Request) error {
 			fl.Flush()
 		}
 	}
+}
+
+// ---------------------------------------------------------------- folders
+
+func (s *Server) listFolders(w http.ResponseWriter, r *http.Request) error {
+	q := r.URL.Query()
+	f, err := s.core.ListFolders(r.Context(), principal(r), q.Get("owner"), q.Get("all") == "true")
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusOK, f)
+}
+
+func (s *Server) createFolder(w http.ResponseWriter, r *http.Request) error {
+	var req core.FolderRequest
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	f, err := s.core.CreateFolder(r.Context(), principal(r), req)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusCreated, f)
+}
+
+func (s *Server) getFolder(w http.ResponseWriter, r *http.Request) error {
+	f, err := s.core.GetFolder(r.Context(), principal(r), r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusOK, f)
+}
+
+func (s *Server) updateFolder(w http.ResponseWriter, r *http.Request) error {
+	var req core.FolderRequest
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	f, err := s.core.UpdateFolder(r.Context(), principal(r), r.PathValue("id"), req)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusOK, f)
+}
+
+func (s *Server) deleteFolder(w http.ResponseWriter, r *http.Request) error {
+	if err := s.core.DeleteFolder(r.Context(), principal(r), r.PathValue("id")); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
 }

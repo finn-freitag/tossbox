@@ -139,6 +139,10 @@ func forRole(v *DeviceView, role DeviceRole, access string) *DeviceView {
 		return &c
 	}
 	c.Shared = true
+	// Share recipients see the folder as a label only.
+	if c.Folder != nil {
+		c.Folder = &FolderRef{Name: c.Folder.Name}
+	}
 	// Resize and save-as-template are for the owner (and admins), moves
 	// for admins: share recipients see their state but not the actions.
 	c.Resize.Capabilities = model.ResizeCapabilities{}

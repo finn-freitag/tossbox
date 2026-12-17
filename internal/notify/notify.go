@@ -43,14 +43,20 @@ const (
 	// failed and was rolled back (owner, shares and admins).
 	DeviceMoved      EventType = "device.moved"
 	DeviceMoveFailed EventType = "device.move_failed"
-	NodeOffline      EventType = "node.offline" // admins only
-	NodeOnline       EventType = "node.online"  // admins only (after node.offline)
-	Test             EventType = "test"
+	// DevicePreempted: the device was stopped to make room for another one
+	// or because its node ran out of memory (owner, shares and admins).
+	DevicePreempted EventType = "device.preempted"
+	// DeviceStartFailed: a start that waited for preempted devices to stop
+	// timed out.
+	DeviceStartFailed EventType = "device.start_failed"
+	NodeOffline       EventType = "node.offline" // admins only
+	NodeOnline        EventType = "node.online"  // admins only (after node.offline)
+	Test              EventType = "test"
 )
 
 // UserEvents can be subscribed to by every user.
 var UserEvents = []EventType{DeviceExpiring, DeviceReady, DeviceExpired, DeviceDeleted, DeviceFailed, BackupCreated, BackupFailed,
-	BackupExportFailed, TemplateReady, TemplateFailed, DeviceMoved, DeviceMoveFailed}
+	BackupExportFailed, TemplateReady, TemplateFailed, DeviceMoved, DeviceMoveFailed, DevicePreempted, DeviceStartFailed}
 
 // AdminEvents can be subscribed to by admins and global channels.
 var AdminEvents = append(slices.Clone(UserEvents), NodeOffline, NodeOnline)
