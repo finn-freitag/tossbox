@@ -51,18 +51,34 @@ func TestOvercommitAndStopped(t *testing.T) {
 	s := model.DefaultSettings()
 	n := homelab()
 	n.Devices = []DeviceLoad{{Driver: "libvirt", Res: model.Resources{VCPUs: 2, RAMMB: 16384, StorageGB: 10}, Stopped: true}}
-	if _, err := Pick([]Node{n}, req(1024, 10, 10), s); err == nil {
-		t.Fatal("stopped device keeps reservation by default")
-	}
-	s.StoppedKeepsReservation = false
 	if _, err := Pick([]Node{n}, req(1024, 10, 10), s); err != nil {
-		t.Fatalf("stopped device should release RAM: %v", err)
+		t.Fatalf("stopped device must not count for RAM: %v", err)
 	}
-	s.StoppedKeepsReservation = true
+	if a := n.Allocated(s); a.RAMMB != 0 || a.StoppedRAMMB != 16384 || a.StorageGB != 10 {
+		t.Fatalf("stopped device: RAM not counted, storage counted: %+v", a)
+	}
+	n.Devices[0].Stopped = false
+	if _, err := Pick([]Node{n}, req(1024, 10, 10), s); err == nil {
+		t.Fatal("running device fills the node")
+	}
 	s.OvercommitRAM, s.RAMOvercommitRatio = true, 1.5
 	if _, err := Pick([]Node{n}, req(4096, 10, 10), s); err != nil {
 		t.Fatalf("RAM overcommit should allow it: %v", err)
 	}
+	// A node's own ratio wins over the global setting, in both directions.
+	n.RAMOvercommit = 1
+	if _, err := Pick([]Node{n}, req(4096, 10, 10), s); err == nil {
+		t.Fatal("node ratio 1 turns overcommit off")
+	}
+	n.RAMOvercommit = 2
+	s.OvercommitRAM = false
+	if _, err := Pick([]Node{n}, req(4096, 10, 10), s); err != nil {
+		t.Fatalf("node ratio 2 allows it without the global setting: %v", err)
+	}
+	if c := n.Capacity(s); c.RAMMB != 32768 {
+		t.Fatalf("capacity with node ratio: %d", c.RAMMB)
+	}
+	s = model.DefaultSettings()
 	// CPU overcommit (default on, ratio 4): 70% * 4 = 280%.
 	s = model.DefaultSettings()
 	n.Devices = nil

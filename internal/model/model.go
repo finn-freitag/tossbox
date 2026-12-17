@@ -68,17 +68,16 @@ type Usage struct {
 
 // Settings are the admin-editable runtime settings.
 type Settings struct {
-	OvercommitRAM           bool     `json:"overcommit_ram"`
-	RAMOvercommitRatio      float64  `json:"ram_overcommit_ratio"`
-	OvercommitCPU           bool     `json:"overcommit_cpu"`
-	CPUOvercommitRatio      float64  `json:"cpu_overcommit_ratio"`
-	StorageAccounting       string   `json:"storage_accounting"` // provisioned | actual
-	StoppedKeepsReservation bool     `json:"stopped_keeps_reservation"`
-	DefaultServices         []string `json:"default_services"`
-	PasswordLength          int      `json:"password_length"`
-	DefaultTTLHours         int      `json:"default_ttl_hours"`
-	APIRequiresTTL          bool     `json:"api_requires_ttl"`
-	PublicVNCAllowed        bool     `json:"public_vnc_allowed"`
+	OvercommitRAM      bool     `json:"overcommit_ram"`
+	RAMOvercommitRatio float64  `json:"ram_overcommit_ratio"`
+	OvercommitCPU      bool     `json:"overcommit_cpu"`
+	CPUOvercommitRatio float64  `json:"cpu_overcommit_ratio"`
+	StorageAccounting  string   `json:"storage_accounting"` // provisioned | actual
+	DefaultServices    []string `json:"default_services"`
+	PasswordLength     int      `json:"password_length"`
+	DefaultTTLHours    int      `json:"default_ttl_hours"`
+	APIRequiresTTL     bool     `json:"api_requires_ttl"`
+	PublicVNCAllowed   bool     `json:"public_vnc_allowed"`
 	// PublicADBAllowed: adb has no authentication and gives a root shell on
 	// redroid (a privileged container), so it is off by default.
 	PublicADBAllowed bool `json:"public_adb_allowed"`
@@ -95,6 +94,14 @@ type Settings struct {
 	// NewUserQuota is the quota of users created on their first single
 	// sign-on login.
 	NewUserQuota Quota `json:"new_user_quota"`
+	// CrossUserPreemption: starting a device may also stop running devices
+	// of other users with a strictly lower effective priority (off: only
+	// the caller's own devices; admins can always preempt below critical).
+	CrossUserPreemption bool `json:"cross_user_preemption"`
+	// MemoryShedding: stop the lowest-priority non-critical device of a
+	// node whose host RAM stays above MemoryShedThresholdPercent.
+	MemoryShedding             bool `json:"memory_shedding"`
+	MemoryShedThresholdPercent int  `json:"memory_shed_threshold_percent"`
 }
 
 // Backup export policies.
@@ -107,21 +114,21 @@ const (
 // DefaultSettings are used until an admin changes them.
 func DefaultSettings() Settings {
 	return Settings{
-		OvercommitRAM:             false,
-		RAMOvercommitRatio:        1.0,
-		OvercommitCPU:             true,
-		CPUOvercommitRatio:        4.0,
-		StorageAccounting:         "provisioned",
-		StoppedKeepsReservation:   true,
-		DefaultServices:           []string{"ssh", "rdp"},
-		PasswordLength:            24,
-		DefaultTTLHours:           0,
-		APIRequiresTTL:            true,
-		PublicVNCAllowed:          true,
-		PublicADBAllowed:          false,
-		BackupExport:              BackupExportOptional,
-		NotifyBlockPrivateTargets: true,
-		NewUserQuota:              Quota{}.Normalize(),
+		OvercommitRAM:              false,
+		RAMOvercommitRatio:         1.0,
+		OvercommitCPU:              true,
+		CPUOvercommitRatio:         4.0,
+		StorageAccounting:          "provisioned",
+		DefaultServices:            []string{"ssh", "rdp"},
+		PasswordLength:             24,
+		DefaultTTLHours:            0,
+		APIRequiresTTL:             true,
+		PublicVNCAllowed:           true,
+		PublicADBAllowed:           false,
+		BackupExport:               BackupExportOptional,
+		NotifyBlockPrivateTargets:  true,
+		NewUserQuota:               Quota{}.Normalize(),
+		MemoryShedThresholdPercent: 95,
 	}
 }
 
@@ -146,6 +153,9 @@ func (s Settings) Validate() error {
 	}
 	if s.OrphanBackupRetentionDays < 0 || s.OrphanBackupRetentionDays > 3650 {
 		return Errf(CodeValidation, "orphan_backup_retention_days must be between 0 and 3650")
+	}
+	if s.MemoryShedThresholdPercent < 50 || s.MemoryShedThresholdPercent > 100 {
+		return Errf(CodeValidation, "memory_shed_threshold_percent must be between 50 and 100")
 	}
 	for _, svc := range s.DefaultServices {
 		if !IsService(svc) {
@@ -229,12 +239,20 @@ var codeStatus = map[string]int{
 type Error struct {
 	Code string
 	Msg  string
+	// HTTPStatus overrides the status of the code (0 = default).
+	HTTPStatus int
+	// Details are extra fields of the JSON error body (e.g. the
+	// preemption candidates of a 409 no_capacity).
+	Details map[string]any
 }
 
 func (e *Error) Error() string { return e.Msg }
 
 // Status returns the HTTP status for the error code.
 func (e *Error) Status() int {
+	if e.HTTPStatus != 0 {
+		return e.HTTPStatus
+	}
 	if s, ok := codeStatus[e.Code]; ok {
 		return s
 	}

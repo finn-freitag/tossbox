@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/finn-freitag/tossbox/internal/model"
 )
@@ -40,11 +41,23 @@ func (c DriverCaps) OffersBackend(backend string) bool {
 
 // DeviceLoad is a device already placed on a node.
 type DeviceLoad struct {
-	Driver      string
-	Res         model.Resources
+	// ID, Name and OwnerID identify the device (preemption candidates).
+	ID      string
+	Name    string
+	OwnerID string
+	Driver  string
+	Res     model.Resources
+	// Stopped devices don't count for RAM and CPU (only for storage);
+	// they only need capacity when they are started.
 	Stopped     bool
 	LicensePool string // pool lease, if any
 	GPU         bool
+	// Priority is the effective priority (preemption order).
+	Priority model.Priority
+	// PowerChangedAt is when the device was last started or stopped.
+	PowerChangedAt time.Time
+	// Locked devices can't be stopped by preemption (being deleted, moved).
+	Locked bool
 }
 
 // Limits from the node config (0 = host total / 100%).
@@ -72,6 +85,9 @@ type Node struct {
 	LocalImages   []string // images for local:<name> template images
 	// Draining: no new devices are placed on the node.
 	Draining bool
+	// RAMOvercommit is the node's own RAM overcommit ratio; 0 = the
+	// global settings decide, 1 = no overcommit whatever the settings say.
+	RAMOvercommit float64
 }
 
 // CPUPercent returns the share of node CPU a device accounts for: its cap if
@@ -105,8 +121,8 @@ func (n *Node) Capacity(s model.Settings) Capacity {
 		cpu = 100
 	}
 	vcpus := n.HostCores
-	if s.OvercommitRAM && s.RAMOvercommitRatio > 1 {
-		ram = int64(float64(ram) * s.RAMOvercommitRatio)
+	if r := n.RAMRatio(s); r > 1 {
+		ram = int64(float64(ram) * r)
 	}
 	if s.OvercommitCPU && s.CPUOvercommitRatio > 1 {
 		cpu *= s.CPUOvercommitRatio
@@ -119,6 +135,18 @@ func (n *Node) Capacity(s model.Settings) Capacity {
 	return Capacity{RAMMB: ram, CPUPercent: cpu, StorageGB: st, VCPUs: vcpus}
 }
 
+// RAMRatio is the RAM overcommit ratio in effect on the node: its own if
+// set, else the global one (if enabled), else 1.
+func (n *Node) RAMRatio(s model.Settings) float64 {
+	switch {
+	case n.RAMOvercommit > 0:
+		return n.RAMOvercommit
+	case s.OvercommitRAM && s.RAMOvercommitRatio > 1:
+		return s.RAMOvercommitRatio
+	}
+	return 1
+}
+
 // Allocation is what devices on a node account for.
 type Allocation struct {
 	VCPUs      int
@@ -126,13 +154,15 @@ type Allocation struct {
 	RAMMB      int64
 	StorageGB  int64
 	Devices    int
-	PerDriver  map[string]int
-	Pools      map[string]int
+	// StoppedRAMMB is the RAM of stopped devices (not part of RAMMB).
+	StoppedRAMMB int64
+	PerDriver    map[string]int
+	Pools        map[string]int
 }
 
 // Allocated sums the reservations of the node's devices. Devices of
-// count-based drivers don't consume resources. Stopped devices release CPU
-// and RAM when the settings say so; storage is always kept.
+// count-based drivers don't consume resources. Stopped devices don't count
+// for CPU and RAM (they are checked when started); storage is always kept.
 func (n *Node) Allocated(s model.Settings) Allocation {
 	a := Allocation{PerDriver: map[string]int{}, Pools: map[string]int{}}
 	for _, d := range n.Devices {
@@ -145,7 +175,8 @@ func (n *Node) Allocated(s model.Settings) Allocation {
 			continue
 		}
 		a.StorageGB += d.Res.StorageGB
-		if d.Stopped && !s.StoppedKeepsReservation {
+		if d.Stopped {
+			a.StoppedRAMMB += d.Res.RAMMB
 			continue
 		}
 		a.VCPUs += d.Res.VCPUs
@@ -228,6 +259,9 @@ type Request struct {
 	// (device restored from an artifact / created from an artifact image).
 	NeedBackupArtifacts bool
 	NeedImageCapture    bool
+	// Stopped: the device is created stopped (or moved while stopped); it
+	// needs no RAM and CPU until it is started.
+	Stopped bool
 	// ExcludeNodes are never picked (e.g. the source node of a move).
 	ExcludeNodes []string
 	// ArchImages are the template's arch variants: node architecture ->
@@ -434,18 +468,33 @@ func fits(n *Node, drv string, caps DriverCaps, req Request, s model.Settings) s
 		}
 		return ""
 	}
-	c, free := n.Capacity(s), n.Free(s)
-	if c.RAMMB > 0 && req.Res.RAMMB > free.RAMMB {
-		return fmt.Sprintf("not enough RAM: %d MB requested, %d MB free of %d MB", req.Res.RAMMB, max(free.RAMMB, 0), c.RAMMB)
-	}
-	if want := CPUPercent(req.Res, n.HostCores); want > free.CPUPercent+1e-9 {
-		return fmt.Sprintf("not enough CPU: %.0f%% of the node requested, %.0f%% free of %.0f%%", want, max(free.CPUPercent, 0), c.CPUPercent)
-	}
-	if n.HostCores > 0 && req.Res.VCPUs > n.HostCores {
+	if !req.Stopped {
+		if why := FitRunning(n, req.Res, s); why != "" {
+			return why
+		}
+	} else if n.HostCores > 0 && req.Res.VCPUs > n.HostCores {
 		return fmt.Sprintf("%d vCPUs requested, but the node has only %d cores", req.Res.VCPUs, n.HostCores)
 	}
+	c, free := n.Capacity(s), n.Free(s)
 	if c.StorageGB > 0 && req.Res.StorageGB > free.StorageGB {
 		return fmt.Sprintf("not enough storage: %d GB requested, %d GB free of %d GB", req.Res.StorageGB, max(free.StorageGB, 0), c.StorageGB)
+	}
+	return ""
+}
+
+// FitRunning reports why a running device of the given size doesn't fit on
+// the node's remaining RAM and CPU ("" = it fits). The device itself must
+// not be counted as running.
+func FitRunning(n *Node, res model.Resources, s model.Settings) string {
+	c, free := n.Capacity(s), n.Free(s)
+	if c.RAMMB > 0 && res.RAMMB > free.RAMMB {
+		return fmt.Sprintf("not enough RAM: %d MB requested, %d MB free of %d MB", res.RAMMB, max(free.RAMMB, 0), c.RAMMB)
+	}
+	if want := CPUPercent(res, n.HostCores); want > free.CPUPercent+1e-9 {
+		return fmt.Sprintf("not enough CPU: %.0f%% of the node requested, %.0f%% free of %.0f%%", want, max(free.CPUPercent, 0), c.CPUPercent)
+	}
+	if n.HostCores > 0 && res.VCPUs > n.HostCores {
+		return fmt.Sprintf("%d vCPUs requested, but the node has only %d cores", res.VCPUs, n.HostCores)
 	}
 	return ""
 }
@@ -499,6 +548,11 @@ func without(l []string, x string) []string {
 
 // QuotaRequest is what a new device adds to a user's usage.
 type QuotaRequest struct {
+	// Start: an existing device is started; only the running quotas (vCPUs
+	// and RAM) are checked.
+	Start bool
+	// Stopped: the device is created stopped (it adds no vCPUs and RAM).
+	Stopped  bool
 	Res      model.Resources
 	Phone    bool
 	GPU      bool
@@ -514,10 +568,17 @@ func CheckQuota(q model.Quota, u model.Usage, r QuotaRequest) error {
 		}
 		return nil
 	}
+	addV, addR := int64(r.Res.VCPUs), r.Res.RAMMB
+	if r.Stopped {
+		addV, addR = 0, 0
+	}
+	vcpus := over("vCPUs", "", int64(u.VCPUs), addV, int64(q.MaxVCPUs))
+	ram := over("RAM", " MB", u.RAMMB, addR, q.MaxRAMMB)
+	if r.Start {
+		return firstErr([]error{vcpus, ram})
+	}
 	checks := []error{
-		over("machines", "", int64(u.Machines), 1, int64(q.MaxMachines)),
-		over("vCPUs", "", int64(u.VCPUs), int64(r.Res.VCPUs), int64(q.MaxVCPUs)),
-		over("RAM", " MB", u.RAMMB, r.Res.RAMMB, q.MaxRAMMB),
+		over("machines", "", int64(u.Machines), 1, int64(q.MaxMachines)), vcpus, ram,
 		over("storage", " GB", u.StorageGB, r.Res.StorageGB, q.MaxStorageGB),
 	}
 	if r.Phone {
@@ -526,13 +587,20 @@ func CheckQuota(q model.Quota, u model.Usage, r QuotaRequest) error {
 	if r.GPU {
 		checks = append(checks, over("devices with GPU", "", int64(u.GPUs), 1, int64(q.MaxGPUs)))
 	}
-	for _, err := range checks {
-		if err != nil {
-			return err
-		}
+	if err := firstErr(checks); err != nil {
+		return err
 	}
 	if q.MaxTTLHours > 0 && (r.TTLHours == 0 || r.TTLHours > q.MaxTTLHours) {
 		return model.Errf(model.CodeQuotaExceeded, "ttl_hours must be between 1 and %d (your maximum), got %d", q.MaxTTLHours, r.TTLHours)
+	}
+	return nil
+}
+
+func firstErr(l []error) error {
+	for _, err := range l {
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }
