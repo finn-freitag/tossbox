@@ -273,6 +273,9 @@ func (s *Service) BeginUpload(ctx context.Context, nodeID string, h *agentv1.Upl
 	if h.GetSizeBytes() < 0 {
 		return nil, status.Error(codes.InvalidArgument, "negative size_bytes")
 	}
+	if err := validateArtifactInfo(info); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 	limit, err := s.artifactLimit(ctx, a, true)
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, "quota lookup failed")

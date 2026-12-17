@@ -7,6 +7,7 @@ import (
 
 	agentv1 "github.com/finn-freitag/tb-proto/gen/agent/v1"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/finn-freitag/tossbox/internal/catalog"
 	"github.com/finn-freitag/tossbox/internal/store"
@@ -72,5 +73,33 @@ func TestArtifactTemplateParamsHyperV(t *testing.T) {
 	want = map[string]string{"hyperv.secure_boot": "off", "tpm": "false"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v", got)
+	}
+}
+
+func TestValidateArtifactInfo(t *testing.T) {
+	ok := &agentv1.ArtifactInfo{Format: "qcow2", Arch: "x86_64", Backend: "qemu", Compression: "zstd", MinStorageGb: 20,
+		Params: map[string]string{"machine": "q35", "disk_bus": "virtio", "net_model": "e1000e", "video": "qxl", "firmware": "uefi"}}
+	if err := validateArtifactInfo(ok); err != nil {
+		t.Fatalf("valid info: %v", err)
+	}
+	for name, mod := range map[string]func(*agentv1.ArtifactInfo){
+		"format":   func(i *agentv1.ArtifactInfo) { i.Format = "qcow2\" evil=\"1" },
+		"arch":     func(i *agentv1.ArtifactInfo) { i.Arch = "x86 64" },
+		"backend":  func(i *agentv1.ArtifactInfo) { i.Backend = "../x" },
+		"storage":  func(i *agentv1.ArtifactInfo) { i.MinStorageGb = 1 << 40 },
+		"negative": func(i *agentv1.ArtifactInfo) { i.MinStorageGb = -1 },
+		"machine":  func(i *agentv1.ArtifactInfo) { i.Params["machine"] = "q35<x>" },
+		"ctrl":     func(i *agentv1.ArtifactInfo) { i.Params["firmware"] = "a\nb" },
+	} {
+		i := proto.Clone(ok).(*agentv1.ArtifactInfo)
+		mod(i)
+		if validateArtifactInfo(i) == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// Even if one slips through, bad values never reach the template params.
+	out := artifactTemplateParams(nil, &agentv1.ArtifactInfo{Params: map[string]string{"machine": "q35\"><x", "video": "qxl"}})
+	if _, bad := out["machine"]; bad || out["video"] != "qxl" {
+		t.Errorf("params: %v", out)
 	}
 }
