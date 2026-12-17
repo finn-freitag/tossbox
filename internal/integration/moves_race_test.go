@@ -203,3 +203,24 @@ func TestParallelUploadsShareTheQuota(t *testing.T) {
 	}
 	_ = first
 }
+
+// A device whose backup is still being copied off the node can't be moved.
+func TestMoveRefusedWhileExportRuns(t *testing.T) {
+	e := setup(t)
+	if code := e.do("POST", "/api/auth/login", map[string]string{"username": "admin", "password": "adminpass"}, nil); code != 200 {
+		t.Fatal("login")
+	}
+	ag, nodeA := v09Agent(t, e, "node-a", "10.0.0.1")
+	v09Agent(t, e, "node-b", "10.0.0.2")
+	var dev struct{ ID string }
+	e.do("POST", "/api/devices", map[string]any{"name": "src", "template_id": "debian-13", "node_id": nodeA,
+		"resources": map[string]any{"vcpus": 2, "ram_mb": 2048, "storage_gb": 20}}, &dev)
+	ag.waitApply("create", func(s *agentv1.DeviceSpec) bool { return s.GetDeviceId() == dev.ID })
+	ag.send(&agentv1.DeviceStatus{DeviceId: dev.ID, State: agentv1.DeviceState_DEVICE_STATE_RUNNING, Ready: true})
+	if c := e.do("POST", "/api/devices/"+dev.ID+"/backups", map[string]any{"name": "b", "export": true}, nil); c != 202 {
+		t.Fatalf("backup: %d", c)
+	}
+	if c := e.do("POST", "/api/devices/"+dev.ID+"/move", map[string]any{}, nil); c != 409 {
+		t.Fatalf("move during export: %d", c)
+	}
+}

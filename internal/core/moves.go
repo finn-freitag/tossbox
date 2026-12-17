@@ -108,9 +108,13 @@ func (s *Service) checkNotMoving(ctx context.Context, d *store.Device) error {
 }
 
 // movableReason explains why a device can't be moved ("" = movable).
-func (s *Service) movableReason(d *store.Device, src model.NodeCapabilities) string {
+func (s *Service) movableReason(ctx context.Context, d *store.Device, src model.NodeCapabilities) string {
 	di := driverInfo(src, d.Driver)
 	switch {
+	case hasRunningExport(d):
+		return "an off-node copy of a backup is being uploaded"
+	case s.captureRunning(ctx, d.ID):
+		return "a personal template is being captured"
 	case d.Deleting:
 		return "being deleted"
 	case di.FixedSlots > 0 || d.Driver == "usb-phone" || d.Driver == "orchard":
@@ -123,6 +127,19 @@ func (s *Service) movableReason(d *store.Device, src model.NodeCapabilities) str
 		return "a restore is in progress"
 	}
 	return ""
+}
+
+// hasRunningExport reports whether a user's backup of the device is still
+// being copied off the node (the move's cutover would orphan it).
+func hasRunningExport(d *store.Device) bool {
+	return slices.ContainsFunc(d.Backups, func(b store.Backup) bool {
+		return !b.Internal && b.Export != nil && b.Export.State == store.ArtifactPending
+	})
+}
+
+func (s *Service) captureRunning(ctx context.Context, deviceID string) bool {
+	caps, err := s.store.ListDeviceCaptures(ctx, deviceID)
+	return err != nil || len(caps) > 0
 }
 
 // pickMoveTarget chooses a target node for a device (target "" = any).
@@ -195,7 +212,7 @@ func (s *Service) queueMove(ctx context.Context, p Principal, d *store.Device, t
 		return nil, model.Errf(model.CodeConflict, "the device has no node")
 	}
 	src := parseCaps(n.Capabilities)
-	if why := s.movableReason(d, src); why != "" {
+	if why := s.movableReason(ctx, d, src); why != "" {
 		return nil, model.Errf(model.CodeConflict, "the device can't be moved: %s", why)
 	}
 	if !s.link.Online(d.NodeID) {
@@ -590,7 +607,7 @@ func (s *Service) DrainStatus(ctx context.Context, nodeID string) (*DrainView, e
 		}) {
 			continue
 		}
-		why := s.movableReason(d, caps)
+		why := s.movableReason(ctx, d, caps)
 		if why == "" {
 			if _, err := s.pickMoveTarget(ctx, d, caps, ""); err != nil {
 				why = model.AsError(err).Msg
