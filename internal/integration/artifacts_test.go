@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -265,6 +266,19 @@ func TestArtifactsBackupsTemplatesResizeMove(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 206 || !bytes.Equal(got, payload[1000:]) {
 		t.Fatalf("ranged download: %d %d", resp.StatusCode, len(got))
+	}
+	// A range starting at (or after) the end is not satisfiable.
+	for _, off := range []int{len(payload), len(payload) + 5} {
+		req, _ = http.NewRequest("GET", e.api.URL+"/api/backups/"+aid+"/download", nil)
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", off))
+		resp, err = e.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 416 || resp.Header.Get("Content-Range") != fmt.Sprintf("bytes */%d", len(payload)) {
+			t.Fatalf("range at offset %d: %d %v", off, resp.StatusCode, resp.Header)
+		}
 	}
 
 	// Another user can't see or download it, not even as a manager of the

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -145,6 +146,11 @@ func (s *Server) downloadOffNodeBackup(w http.ResponseWriter, r *http.Request) e
 		partial = offset > 0
 	}
 	dl, err := s.core.OpenBackupDownload(r.Context(), principal(r), r.PathValue("id"), offset)
+	var rerr *core.RangeError
+	if errors.As(err, &rerr) {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", rerr.Size))
+		return writeJSON(w, http.StatusRequestedRangeNotSatisfiable, map[string]string{"error": rerr.Error(), "code": model.CodeValidation})
+	}
 	if err != nil {
 		return err
 	}

@@ -369,6 +369,11 @@ type BackupDownload struct {
 	Body        io.ReadCloser
 }
 
+// RangeError: the requested range starts outside of the backup (HTTP 416).
+type RangeError struct{ Size int64 }
+
+func (e *RangeError) Error() string { return "range outside of the backup" }
+
 // OpenBackupDownload opens an off-node backup payload for its owner (or an
 // admin), starting at offset.
 func (s *Service) OpenBackupDownload(ctx context.Context, p Principal, id string, offset int64) (*BackupDownload, error) {
@@ -379,8 +384,8 @@ func (s *Service) OpenBackupDownload(ctx context.Context, p Principal, id string
 	if a.State != store.ArtifactReady {
 		return nil, model.Errf(model.CodeConflict, "the backup is not stored completely yet")
 	}
-	if offset < 0 || offset > a.SizeBytes {
-		return nil, model.Errf(model.CodeValidation, "range outside of the backup")
+	if offset < 0 || (offset > 0 && offset >= a.SizeBytes) {
+		return nil, &RangeError{Size: a.SizeBytes}
 	}
 	rc, err := s.openArtifact(ctx, a, offset)
 	if err != nil {
