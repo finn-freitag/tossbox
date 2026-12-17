@@ -32,6 +32,7 @@ type fakeAPI struct {
 	polls      map[string]int
 	failOn     map[string]*apiErr // "METHOD /path" -> error
 	requests   []recorded
+	more       fakeMore
 }
 
 type apiErr struct {
@@ -157,6 +158,9 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		f.fail(w, &apiErr{401, "unauthorized", "invalid API token"})
 		return
 	}
+	if f.moreRoute(w, r, rec) {
+		return
+	}
 	switch {
 	case path == "/api/auth/logout":
 		w.WriteHeader(204)
@@ -183,7 +187,7 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 				"default_resources": map[string]any{"vcpus": 4, "ram_mb": 8192, "storage_gb": 64}},
 		})
 	case path == "/api/create-options":
-		f.write(w, 200, map[string]any{"nodes": []any{map[string]any{"id": "n1", "name": "homelab", "status": "online"}}})
+		f.write(w, 200, map[string]any{"nodes": fakeNodes})
 	case path == "/api/devices" && r.Method == http.MethodGet:
 		out := []any{}
 		for _, id := range f.order {
@@ -218,6 +222,9 @@ func (f *fakeAPI) deviceRoute(w http.ResponseWriter, r *http.Request, rec record
 	}
 	id := parts[0]
 	backups := d["backups"].(map[string]any)
+	if f.deviceMore(w, r, rec, d, parts) {
+		return
+	}
 	switch {
 	case len(parts) == 1 && r.Method == http.MethodGet:
 		f.polls[id]++
@@ -233,6 +240,11 @@ func (f *fakeAPI) deviceRoute(w http.ResponseWriter, r *http.Request, rec record
 		for _, it := range backups["items"].([]any) {
 			if b := it.(map[string]any); b["state"] == "pending" {
 				b["state"], b["size_mb"] = "ready", 1234
+			}
+			if b, _ := it.(map[string]any); b["export"] != nil {
+				if e := b["export"].(map[string]any); e["state"] == "pending" {
+					e["state"] = "ready"
+				}
 			}
 		}
 		if pr := d["password_reset"].(map[string]any); pr["pending"] == true {

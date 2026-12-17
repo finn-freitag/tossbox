@@ -241,13 +241,20 @@ type Backup struct {
 	SizeMB     int64      `json:"size_mb"`
 	CreatedAt  time.Time  `json:"created_at"`
 	CapturedAt *time.Time `json:"captured_at"`
+	// Export is the backup's off-node copy (nil = none).
+	Export *struct {
+		ArtifactID string `json:"artifact_id"`
+		State      string `json:"state"`
+		Error      string `json:"error"`
+	} `json:"export"`
 }
 
 // Backups is the backup section of a device.
 type Backups struct {
-	Supported bool     `json:"supported"`
-	Items     []Backup `json:"items"`
-	Schedule  struct {
+	Supported       bool     `json:"supported"`
+	ExportSupported bool     `json:"export_supported"`
+	Items           []Backup `json:"items"`
+	Schedule        struct {
 		IntervalHours int        `json:"interval_hours"`
 		Keep          int        `json:"keep"`
 		NextAt        *time.Time `json:"next_at"`
@@ -288,6 +295,14 @@ type Device struct {
 		Error     string `json:"error"`
 	} `json:"password_reset"`
 	Backups Backups `json:"backups"`
+	// Access is the caller's role (owner, admin, manager, user, viewer).
+	Access string `json:"access"`
+	Shared bool   `json:"shared"`
+	// Move is the running move to another node (nil = none).
+	Move *struct {
+		ID    string `json:"id"`
+		State string `json:"state"`
+	} `json:"move"`
 
 	// Raw is the JSON object as sent by the server (for --json).
 	Raw json.RawMessage `json:"-"`
@@ -497,18 +512,30 @@ func (c *Client) ResetPassword(ctx context.Context, id string) (*Device, error) 
 	return c.deviceCall(ctx, http.MethodPost, "/api/devices/"+esc(id)+"/reset-password", nil)
 }
 
-// CreateBackup requests a backup of the device.
-func (c *Client) CreateBackup(ctx context.Context, id, name string) (*Device, error) {
+// CreateBackup requests a backup of the device; export also stores it off
+// the node (nil = the admin's default).
+func (c *Client) CreateBackup(ctx context.Context, id, name string, export *bool) (*Device, error) {
 	var body any
-	if name != "" {
-		body = map[string]string{"name": name}
+	if name != "" || export != nil {
+		m := map[string]any{}
+		if name != "" {
+			m["name"] = name
+		}
+		if export != nil {
+			m["export"] = *export
+		}
+		body = m
 	}
 	return c.deviceCall(ctx, http.MethodPost, "/api/devices/"+esc(id)+"/backups", body)
 }
 
-// DeleteBackup deletes a backup.
-func (c *Client) DeleteBackup(ctx context.Context, id, backup string) (*Device, error) {
-	return c.deviceCall(ctx, http.MethodDelete, "/api/devices/"+esc(id)+"/backups/"+esc(backup), nil)
+// DeleteBackup deletes a backup (keepExport: keep its off-node copy).
+func (c *Client) DeleteBackup(ctx context.Context, id, backup string, keepExport bool) (*Device, error) {
+	p := "/api/devices/" + esc(id) + "/backups/" + esc(backup)
+	if keepExport {
+		p += "?keep_export=true"
+	}
+	return c.deviceCall(ctx, http.MethodDelete, p, nil)
 }
 
 // RestoreBackup restores the device from a backup.
@@ -517,9 +544,12 @@ func (c *Client) RestoreBackup(ctx context.Context, id, backup string) (*Device,
 }
 
 // SetBackupSchedule sets the automatic backup schedule.
-func (c *Client) SetBackupSchedule(ctx context.Context, id string, intervalHours, keep int) (*Device, error) {
-	return c.deviceCall(ctx, http.MethodPut, "/api/devices/"+esc(id)+"/backup-schedule",
-		map[string]int{"interval_hours": intervalHours, "keep": keep})
+func (c *Client) SetBackupSchedule(ctx context.Context, id string, intervalHours, keep int, export *bool) (*Device, error) {
+	body := map[string]any{"interval_hours": intervalHours, "keep": keep}
+	if export != nil {
+		body["export"] = *export
+	}
+	return c.deviceCall(ctx, http.MethodPut, "/api/devices/"+esc(id)+"/backup-schedule", body)
 }
 
 // RDPFile downloads the device's .rdp file.

@@ -65,6 +65,7 @@ tb show [<device>] [--show-password]
 tb wait [<device>] [--timeout 20m]
 tb start|stop|restart [<device>] [--wait]
 tb extend [<device>] <duration> [--from-now]
+tb resize [<device>] [--vcpus 4] [--ram 8G] [--disk 100G] [--cpu-cap 50] [--apply auto|next_restart|restart]
 tb rm [<device>...] [--yes] [--wait] [--ignore-missing]
 ```
 
@@ -125,17 +126,83 @@ remote command; the exit code of `ssh` (and so of the remote command) is tb's ex
 `tb rdp` and `tb vnc` print address, user and password; `--open` opens the system's RDP client (with the
 dashboard's `.rdp` file) or VNC viewer (`vnc://` URL).
 
+## Resizing
+
+`tb resize` changes vCPUs, RAM, disk (grow only) and CPU cap of a device you own (admins: any device).
+`--apply auto` (default) applies what the driver can change live and the rest at the next restart;
+`next_restart` never interrupts the device, `restart` restarts it now. Plain numbers are MiB for `--ram`
+and GiB for `--disk`.
+
+## Sharing
+
+```bash
+tb share add [<device>] <user> [--role viewer|user|manager]   # also changes the role
+tb share ls [<device>]
+tb share rm [<device>] <user>
+```
+
+Roles: `viewer` sees the status only, `user` also gets credentials, console and power control, `manager`
+may also extend (within the owner's limit), rename, reset the password and handle backups. Only the owner
+(and admins) share devices. A recipient can leave a shared device with `tb share rm <device> <own name>`;
+shared devices show up in `tb list`, but recipients can't `tb rm` them.
+
 ## Backups
 
 ```bash
-tb backup create [<device>] [--name before-upgrade] [--wait]
+tb backup create [<device>] [--name before-upgrade] [--export[=false]] [--wait]
 tb backup list [<device>]
 tb backup restore [<device>] <backup> [--yes] [--wait]
-tb backup rm [<device>] <backup>
-tb backup schedule [<device>] --every 24h [--keep 7]     # --every 0 turns it off
+tb backup rm [<device>] <backup> [--keep-export]
+tb backup schedule [<device>] --every 24h [--keep 7] [--export[=false]]     # --every 0 turns it off
+tb backup export [<device>] <backup> [--wait]
 ```
 
-`<backup>` is a backup ID, ID prefix or name (the newest backup with that name).
+`<backup>` is a backup ID, ID prefix or name (the newest backup with that name). Backups normally live on
+the device's node and die with the device. **Off-node backups** are stored in the dashboard's artifact
+storage, belong to you (not to the device) and survive deleting it. Without `--export` the admin's policy
+decides whether a backup is also stored off the node; `backup export` stores an existing backup (or retries
+a failed export), `backup rm --keep-export` deletes only the copy on the node. Managers of a shared device
+may create and export backups; the off-node copy belongs to the device's owner.
+
+```bash
+tb backups [--all]                                   # list off-node backups (--all: admins, every user)
+tb backup download <off-node backup> [-o <file>|-] [--continue]
+tb backup restore-new <off-node backup> [--name] [--node] [--ttl 4h] [--network offline] [--stopped] [--wait]
+```
+
+`<off-node backup>` is an ID, ID prefix or name from `tb backups`. `download` saves the backup (tar, or
+`tar.zst`) under the server's file name (never overwriting a file), checks its SHA-256 and resumes an
+interrupted download with `--continue`; `-o -` writes to stdout. `restore-new` creates a new device from the
+backup on a node with the same driver and architecture and prints its ID (`tb wait` waits until it is ready).
+Only the backup's owner and admins can download or restore it.
+
+## Personal templates
+
+```bash
+tb template save [<device>] --name <name> [--description ...] [--generalize] [--backup <backup>] [--wait]
+tb template ls [--all]
+tb template rm <template> [--yes]
+tb create user:<id> ...                      # or the template ID printed by 'tb template ls'
+```
+
+`template save` captures a device you own (or one of its backups with `--backup`) as a personal template
+that only runs on nodes with the same driver and architecture. `--generalize` removes machine-specific state
+(machine-id, SSH host keys, ...); for Windows run sysprep first. `tb templates` lists the catalog,
+`tb template ls` your personal templates (and those admins share with everyone). Deleting a template keeps
+devices created from it.
+
+## Admin: moving devices and draining nodes
+
+```bash
+tb move [<device>] [--node <node>] [--wait]
+tb node drain <node>
+tb node undrain <node>
+```
+
+`tb move` moves a device to another node (the scheduler picks one without `--node`); the device is stopped
+briefly and its address may change. `tb node drain` places no new devices on a node and moves its devices
+away, listing the ones that can't be moved (and why); `undrain` reverts it and cancels moves that haven't
+started. These commands need an admin account (otherwise: exit code 3).
 
 ## Output for scripts
 

@@ -634,12 +634,22 @@ func cmdExtend(cx *cmdCtx, args []string) error {
 	if err != nil {
 		return err
 	}
-	ttl, err := newTTL(d, extra, time.Now(), *fromNow)
-	if err != nil {
-		return err
-	}
-	if d, err = cx.cl.UpdateDevice(cx.ctx, d.ID, map[string]any{"ttl_hours": ttl}); err != nil {
-		return err
+	if d.Shared {
+		// Recipients (managers) may only postpone, within the owner's limit.
+		if *fromNow {
+			return usageErrorf("--from-now needs the owner's rights; %s is shared with you", d.Name)
+		}
+		if d, err = cx.cl.Extend(cx.ctx, d.ID, int(math.Ceil(extra.Hours()))); err != nil {
+			return err
+		}
+	} else {
+		ttl, err := newTTL(d, extra, time.Now(), *fromNow)
+		if err != nil {
+			return err
+		}
+		if d, err = cx.cl.UpdateDevice(cx.ctx, d.ID, map[string]any{"ttl_hours": ttl}); err != nil {
+			return err
+		}
 	}
 	if cx.json {
 		return cx.printJSON(d.Raw)

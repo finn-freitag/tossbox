@@ -15,13 +15,19 @@ func cmdBackup(cx *cmdCtx, args []string) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		fmt.Fprint(cx.Stderr, `Usage: tb backup <subcommand> [<device>] ...
 
-  create   [<device>] [--name <name>] [--wait]       request a backup
-  list     [<device>]                                list backups
-  restore  [<device>] <backup> [--yes] [--wait]      restore the device from a backup
-  rm       [<device>] <backup>                       delete a backup
-  schedule [<device>] --every 24h [--keep 7]         automatic backups (--every 0 = off)
+  create      [<device>] [--name <name>] [--export] [--wait]  request a backup
+  list        [<device>]                                list backups
+  restore     [<device>] <backup> [--yes] [--wait]      restore the device from a backup
+  rm          [<device>] <backup> [--keep-export]       delete a backup
+  schedule    [<device>] --every 24h [--keep 7]         automatic backups (--every 0 = off)
+  export      [<device>] <backup> [--wait]              store a backup off the node
+  download    <off-node backup> [-o <file>] [--continue] download an off-node backup
+  restore-new <off-node backup> [--name] [--node] [--ttl] [--wait]
+                                                        create a new device from an off-node backup
 
-<backup> is a backup ID, ID prefix or name. Run 'tb backup <subcommand> -h' for flags.
+<backup> is a backup ID, ID prefix or name of the device's backups; <off-node
+backup> one of 'tb backups' (off-node backups survive deleting their device).
+Run 'tb backup <subcommand> -h' for flags.
 `)
 		if len(args) == 0 {
 			return silentExit(ExitUsage)
@@ -44,10 +50,19 @@ func cmdBackup(cx *cmdCtx, args []string) error {
 		cx.cmd.args = "[<device>] <backup>"
 		return backupRm(cx, args)
 	case "schedule":
-		cx.cmd.args = "[<device>] --every <duration> [--keep <n>]"
+		cx.cmd.args = "[<device>] --every <duration> [--keep <n>] [--export]"
 		return backupSchedule(cx, args)
+	case "export":
+		cx.cmd.args = "[<device>] <backup> [--wait]"
+		return backupExport(cx, args)
+	case "download":
+		cx.cmd.args = "<off-node backup> [-o <file>|-] [--continue]"
+		return backupDownload(cx, args)
+	case "restore-new":
+		cx.cmd.args = "<off-node backup> [--name <name>] [--node <node>] [--ttl 4h] [--stopped] [--wait]"
+		return backupRestoreNew(cx, args)
 	}
-	return usageErrorf("unknown backup subcommand %q (create, list, restore, rm, schedule)", sub)
+	return usageErrorf("unknown backup subcommand %q (create, list, restore, rm, schedule, export, download, restore-new)", sub)
 }
 
 // deviceAndOne splits "[<device>] <x>".
@@ -97,6 +112,8 @@ func findBackup(d *Device, arg string) (*Backup, error) {
 func backupCreate(cx *cmdCtx, args []string) error {
 	fs := cx.flags(true)
 	name := fs.String("name", "", "backup name (up to 64 characters)")
+	var export optBool
+	fs.Var(&export, "export", "also store the backup off the node (--export=false: don't; default: the admin's policy)")
 	wait := fs.Bool("wait", false, "wait until the backup is ready")
 	timeout := fs.Duration("timeout", time.Hour, "maximum time to wait")
 	pos, _, err := parse(fs, args)
@@ -115,7 +132,11 @@ func backupCreate(cx *cmdCtx, args []string) error {
 	for _, b := range d.Backups.Items {
 		before[b.ID] = true
 	}
-	if d, err = cx.cl.CreateBackup(cx.ctx, d.ID, *name); err != nil {
+	var exp *bool
+	if export.set {
+		exp = &export.val
+	}
+	if d, err = cx.cl.CreateBackup(cx.ctx, d.ID, *name, exp); err != nil {
 		return err
 	}
 	var id string
@@ -191,6 +212,9 @@ func backupList(cx *cmdCtx, args []string) error {
 		}
 		if b.State == "failed" && b.Error != "" {
 			state += ": " + b.Error
+		}
+		if ex := b.Export; ex != nil {
+			state += ", off-node " + ex.State
 		}
 		if d.Backups.Restore.Pending && d.Backups.Restore.BackupID == b.ID {
 			state += ", restoring"
@@ -273,6 +297,7 @@ func backupRestore(cx *cmdCtx, args []string) error {
 
 func backupRm(cx *cmdCtx, args []string) error {
 	fs := cx.flags(true)
+	keepExport := fs.Bool("keep-export", false, "keep the backup's off-node copy (it stays in 'tb backups')")
 	pos, _, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -289,7 +314,7 @@ func backupRm(cx *cmdCtx, args []string) error {
 	if err != nil {
 		return err
 	}
-	if d, err = cx.cl.DeleteBackup(cx.ctx, d.ID, b.ID); err != nil {
+	if d, err = cx.cl.DeleteBackup(cx.ctx, d.ID, b.ID, *keepExport); err != nil {
 		return err
 	}
 	if cx.json {
@@ -303,6 +328,8 @@ func backupSchedule(cx *cmdCtx, args []string) error {
 	fs := cx.flags(true)
 	every := fs.String("every", "", "backup interval, e.g. 24h or 1d (0 = off; required)")
 	keep := fs.Int("keep", 7, "number of scheduled backups to keep (1-30)")
+	var export optBool
+	fs.Var(&export, "export", "store scheduled backups off the node too (default: the admin's policy)")
 	pos, _, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -322,7 +349,11 @@ func backupSchedule(cx *cmdCtx, args []string) error {
 	if err != nil {
 		return err
 	}
-	if d, err = cx.cl.SetBackupSchedule(cx.ctx, d.ID, interval, *keep); err != nil {
+	var exp *bool
+	if export.set {
+		exp = &export.val
+	}
+	if d, err = cx.cl.SetBackupSchedule(cx.ctx, d.ID, interval, *keep, exp); err != nil {
 		return err
 	}
 	if cx.json {
