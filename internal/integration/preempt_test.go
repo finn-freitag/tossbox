@@ -2,6 +2,8 @@ package integration
 
 import (
 	"context"
+	"github.com/finn-freitag/tossbox/internal/config"
+	"github.com/finn-freitag/tossbox/internal/core"
 	"sync"
 	"testing"
 	"time"
@@ -724,5 +726,51 @@ func TestNodeRAMOvercommit(t *testing.T) {
 	adm.do("PATCH", "/api/nodes/"+nodeID, map[string]any{"ram_overcommit": 1}, &n)
 	if n.RAM.Overcommit != 1 || n.RAM.AllocatableMB != 16384 {
 		t.Fatalf("node ratio 1 wins: %+v", n)
+	}
+}
+
+func TestPreemptionNotifications(t *testing.T) {
+	e := setup(t, func(c *config.Config, d *core.Deps) { d.NotifyRetryDelays = []time.Duration{} })
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	e.svc.Notifier().Start(ctx)
+	adm := e.adminLogin()
+	ag, _, _ := e.startRecordedNode()
+	alice := e.newUser("alice", nil, nil)
+	bob := e.newUser("bob", nil, nil)
+	sinks := map[string]*hookSink{"alice": {}, "bob": {}, "admin": {}}
+	for name, u := range map[string]*user{"alice": alice, "bob": bob, "admin": adm} {
+		hook := httptestServer(t, sinks[name])
+		if code := u.do("POST", "/api/me/notification-channels", map[string]any{"name": "hook", "type": "webhook",
+			"config": map[string]string{"url": hook}, "events": []string{"device.preempted", "device.start_failed"}}, nil); code != 201 {
+			t.Fatalf("channel of %s: %d", name, code)
+		}
+	}
+	low := mk(t, alice, "low", 12288, map[string]any{"priority": "low"})
+	alice.do("POST", "/api/devices/"+low.ID+"/shares", map[string]string{"username": "bob", "role": "viewer"}, nil)
+	ag.status(low.ID, agentv1.DeviceState_DEVICE_STATE_RUNNING, true)
+	hi := mk(t, alice, "hi", 8192, map[string]any{"priority": "high", "power": "stopped"})
+	var v devView
+	if code := alice.do("PATCH", "/api/devices/"+hi.ID, map[string]any{"power": "running", "preempt": true}, &v); code != 200 {
+		t.Fatalf("preempt: %d", code)
+	}
+	// The owner, the share recipient and the admin are told.
+	for name, s := range sinks {
+		eventually(t, name+" gets device.preempted", func() bool { return s.count("device.preempted") == 1 })
+		if ev := s.last("device.preempted"); ev.Device.ID != low.ID {
+			t.Fatalf("%s: %+v", name, ev)
+		}
+	}
+	// A start that times out is reported to the owner.
+	conn, err := pgx.Connect(context.Background(), e.dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	conn.Exec(context.Background(), `UPDATE devices SET start_pending_since = now() - interval '10 minutes' WHERE id=$1`, hi.ID)
+	e.svc.ProcessPendingStarts(context.Background())
+	eventually(t, "start_failed", func() bool { return sinks["alice"].count("device.start_failed") == 1 })
+	if sinks["bob"].count("device.start_failed") != 0 {
+		t.Fatal("bob has no access to hi")
 	}
 }
