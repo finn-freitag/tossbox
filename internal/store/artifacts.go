@@ -213,6 +213,16 @@ func (s *Store) ArtifactUsageBytes(ctx context.Context, ownerID string) (int64, 
 	return n, err
 }
 
+// ArtifactReservedBytes is the declared size of a user's uploads in
+// progress (not counting the artifact except), which they will occupy once
+// done.
+func (s *Store) ArtifactReservedBytes(ctx context.Context, ownerID, except string) (int64, error) {
+	var n int64
+	err := s.pool.QueryRow(ctx, `SELECT coalesce(sum(total_bytes), 0) FROM artifacts
+		WHERE owner_id=$1 AND purpose <> 'move' AND state='pending' AND id::text <> $2`, ownerID, except).Scan(&n)
+	return n, err
+}
+
 // ArtifactToken row.
 type ArtifactToken struct {
 	ID         string

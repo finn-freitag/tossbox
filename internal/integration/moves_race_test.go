@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	agentv1 "github.com/finn-freitag/tb-proto/gen/agent/v1"
 	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
 
 	"github.com/finn-freitag/tossbox/internal/store"
 )
@@ -150,4 +152,54 @@ func TestDeleteNodeRefusedWhileMoveTargetsIt(t *testing.T) {
 	if c := e.do("DELETE", "/api/nodes/"+nodeB, nil, nil); c != 204 {
 		t.Fatalf("delete idle node: %d", c)
 	}
+}
+
+// Parallel uploads of one owner can't each take the whole remaining
+// off-node quota: the second one's declared size is checked against the
+// first one's reservation.
+func TestParallelUploadsShareTheQuota(t *testing.T) {
+	e := setup(t)
+	if code := e.do("POST", "/api/auth/login", map[string]string{"username": "admin", "password": "adminpass"}, nil); code != 200 {
+		t.Fatal("login")
+	}
+	ag, node := v09Agent(t, e, "node-a", "10.0.0.1")
+	u := e.newUser("quotauser", map[string]any{"max_artifact_storage_gb": 1}, nil)
+	var dev struct{ ID string }
+	if c := u.do("POST", "/api/devices", map[string]any{"name": "q", "template_id": "debian-13", "node_id": node,
+		"resources": map[string]any{"vcpus": 1, "ram_mb": 1024, "storage_gb": 10}}, &dev); c != 201 {
+		t.Fatalf("create: %d", c)
+	}
+	ag.waitApply("create", func(s *agentv1.DeviceSpec) bool { return s.GetDeviceId() == dev.ID })
+	ag.send(&agentv1.DeviceStatus{DeviceId: dev.ID, State: agentv1.DeviceState_DEVICE_STATE_RUNNING, Ready: true})
+	for _, n := range []string{"b1", "b2"} {
+		if c := u.do("POST", "/api/devices/"+dev.ID+"/backups", map[string]any{"name": n, "export": true}, nil); c != 202 {
+			t.Fatalf("backup %s: %d", n, c)
+		}
+	}
+	sp := ag.waitApply("two exports", func(s *agentv1.DeviceSpec) bool {
+		return s.GetDeviceId() == dev.ID && len(s.GetBackups()) == 2 && s.GetBackups()[1].GetExport() != nil
+	})
+	info := &agentv1.ArtifactInfo{Kind: agentv1.ArtifactKind_ARTIFACT_KIND_BACKUP, Driver: "libvirt", Arch: "x86_64", Format: "tar", Compression: "zstd"}
+	open := func(i int) agentv1.Artifacts_UploadClient {
+		tgt := sp.GetBackups()[i].GetExport()
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		t.Cleanup(cancel)
+		st, err := agentv1.NewArtifactsClient(ag.conn).Upload(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Send(&agentv1.UploadRequest{Msg: &agentv1.UploadRequest_Header{Header: &agentv1.UploadHeader{
+			ArtifactId: tgt.GetArtifactId(), Token: tgt.GetUploadToken(), Info: info, SizeBytes: 700 << 20}}}); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	first := open(0)
+	// The first upload's header must have been processed.
+	time.Sleep(500 * time.Millisecond)
+	second := open(1)
+	if _, err := second.CloseAndRecv(); code(err) != codes.ResourceExhausted {
+		t.Fatalf("second parallel upload: %v", err)
+	}
+	_ = first
 }

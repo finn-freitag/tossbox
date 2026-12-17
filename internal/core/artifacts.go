@@ -165,7 +165,11 @@ func parseInfo(raw json.RawMessage) *agentv1.ArtifactInfo {
 
 // artifactLimit is how many bytes an artifact may have: the global limit
 // and, except for temporary move artifacts, the owner's remaining quota.
-func (s *Service) artifactLimit(ctx context.Context, a *store.Artifact) (int64, error) {
+// With reserve, uploads of the owner that are still running count as used
+// (their declared size), so parallel uploads can't each take the whole
+// remaining quota; without it only finished artifacts count (the check
+// when an upload completes).
+func (s *Service) artifactLimit(ctx context.Context, a *store.Artifact, reserve bool) (int64, error) {
 	limit := s.maxArtifactBytes()
 	if a.Purpose == store.ArtifactPurposeMove {
 		return limit, nil
@@ -178,6 +182,13 @@ func (s *Service) artifactLimit(ctx context.Context, a *store.Artifact) (int64, 
 		used, err := s.store.ArtifactUsageBytes(ctx, a.OwnerID)
 		if err != nil {
 			return 0, err
+		}
+		if reserve {
+			res, err := s.store.ArtifactReservedBytes(ctx, a.OwnerID, a.ID)
+			if err != nil {
+				return 0, err
+			}
+			used += res
 		}
 		limit = min(limit, max(q<<30-used, 0))
 	}
@@ -262,7 +273,7 @@ func (s *Service) BeginUpload(ctx context.Context, nodeID string, h *agentv1.Upl
 	if h.GetSizeBytes() < 0 {
 		return nil, status.Error(codes.InvalidArgument, "negative size_bytes")
 	}
-	limit, err := s.artifactLimit(ctx, a)
+	limit, err := s.artifactLimit(ctx, a, true)
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, "quota lookup failed")
 	}
@@ -337,6 +348,10 @@ func (u *Upload) Write(p []byte) error {
 	return nil
 }
 
+// ownsOwnKey reports whether an upload's storage key is unique to it, i.e.
+// differs from the artifact's name that a newer upload would reuse.
+func ownsOwnKey(name, key string) bool { return key != "" && key != name }
+
 // Abort discards the upload.
 func (u *Upload) Abort(err error) {
 	if u.finished {
@@ -384,7 +399,13 @@ func (u *Upload) Finish(ctx context.Context, t *agentv1.UploadTrailer) (*agentv1
 	select {
 	case <-u.aborted:
 		if res.err == nil {
-			// Superseded right at the end: the newer upload owns the object now.
+			// Superseded right at the end: the newer upload owns the object
+			// now, if the key is the artifact's name (local, S3: overwritten).
+			// Backends with a key of their own per upload (restic snapshots)
+			// would keep this one forever.
+			if ownsOwnKey(u.a.ID, res.key) {
+				u.s.blobs.Delete(context.WithoutCancel(ctx), res.key)
+			}
 			return nil, status.Error(codes.Aborted, "superseded by a newer upload of the same artifact")
 		}
 	default:
@@ -392,6 +413,15 @@ func (u *Upload) Finish(ctx context.Context, t *agentv1.UploadTrailer) (*agentv1
 	if res.err != nil {
 		u.s.log.Warn("artifact storage put", "artifact", u.a.ID, "err", res.err)
 		return nil, status.Error(codes.Unavailable, "storing the artifact failed")
+	}
+	// Uploads of one owner may have started in parallel: check the quota
+	// again against what has been finished meanwhile.
+	if lim, err := u.s.artifactLimit(ctx, u.a, false); err != nil {
+		u.s.blobs.Delete(context.WithoutCancel(ctx), res.key)
+		return nil, status.Error(codes.Unavailable, "quota lookup failed")
+	} else if u.n > lim {
+		u.s.blobs.Delete(context.WithoutCancel(ctx), res.key)
+		return nil, status.Errorf(codes.ResourceExhausted, "artifact of %d bytes exceeds the limit of %d bytes (size limit or the owner's storage quota)", u.n, lim)
 	}
 	info := u.info
 	info.Kind = protoKind(u.a.Kind)
