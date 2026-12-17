@@ -219,7 +219,17 @@ function deviceOutputs(d) {
   };
 }
 
+// envExports lists the variables the main step exports to later steps. The
+// API token is only included on request (exportToken): every later step,
+// including third-party actions, could read it from the environment.
+function envExports({ url, token, config, exportToken }) {
+  const out = { TOSSBOX_URL: url, TOSSBOX_CONFIG: config };
+  if (exportToken) out.TOSSBOX_TOKEN = token;
+  return out;
+}
+
 module.exports = {
+  envExports,
   getInput, requiredInput, boolInput, command, mask, setOutput, saveState, getState, exportVariable, addPath,
   platform, checksumFor, releaseVersion, installTb, runTb, createArgs, deviceOutputs, escapeData,
 };

@@ -259,6 +259,8 @@ In CI, set `TOSSBOX_URL` and `TOSSBOX_TOKEN` instead of `tb login`; `--json`, `-
     template: debian-13
     ttl: 2h
 - run: tb ssh -- uname -a   # with sshpass on the runner or an SSH key, see action/README.md
+  env:
+    TOSSBOX_TOKEN: ${{ secrets.TOSSBOX_TOKEN }}   # the action doesn't export the token by default (export-env)
 ```
 
 ## Development

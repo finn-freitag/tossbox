@@ -37,10 +37,9 @@ async function main() {
   const config = path.join(process.env.RUNNER_TEMP || os.tmpdir(), `tossbox-${crypto.randomUUID()}`, 'config.json');
   lib.saveState('config', config);
   const env = { ...process.env, TOSSBOX_URL: url, TOSSBOX_TOKEN: token, TOSSBOX_CONFIG: config };
-  if (lib.boolInput('export-env', true)) {
-    lib.exportVariable('TOSSBOX_URL', url);
-    lib.exportVariable('TOSSBOX_TOKEN', token);
-    lib.exportVariable('TOSSBOX_CONFIG', config);
+  // The token only goes to later steps if asked for (export-env: true).
+  for (const [k, v] of Object.entries(lib.envExports({ url, token, config, exportToken: lib.boolInput('export-env', false) }))) {
+    lib.exportVariable(k, v);
   }
 
   const id = lib.runTb(tb, args, env).trim();

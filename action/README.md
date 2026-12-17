@@ -28,9 +28,18 @@ jobs:
           echo "ran on ${{ steps.box.outputs.host }}, port ${{ steps.box.outputs.ssh-port }}"
 ```
 
-After the action, `tb` is on the `PATH` and `TOSSBOX_URL`, `TOSSBOX_TOKEN` and `TOSSBOX_CONFIG` are set
-(`export-env`), so later steps can run `tb ssh`, `tb show`, `tb backup create`, … without naming the
-device. See [docs/CLI.md](../docs/CLI.md).
+After the action, `tb` is on the `PATH` and `TOSSBOX_URL` and `TOSSBOX_CONFIG` are set. The API token is **not**
+passed on to later steps by default (every later step, including third-party actions, could read it). To run
+`tb ssh`, `tb show`, `tb backup create`, … without naming the device, either give just those steps the token:
+
+```yaml
+      - run: tb ssh -- make test
+        env:
+          TOSSBOX_TOKEN: ${{ secrets.TOSSBOX_TOKEN }}
+```
+
+or opt in with `export-env: true` to export `TOSSBOX_TOKEN` to all later steps of the job. Prefer a dedicated
+Tossbox user with a small quota for CI tokens. See [docs/CLI.md](../docs/CLI.md).
 
 ## Inputs
 
@@ -49,7 +58,7 @@ device. See [docs/CLI.md](../docs/CLI.md).
 | `wait` | `true` | Wait until the device is ready |
 | `timeout` | `20m` | Maximum time to wait |
 | `cleanup` | `true` | Delete the device when the job ends. `false` keeps it until its TTL ends |
-| `export-env` | `true` | Export `TOSSBOX_URL`, `TOSSBOX_TOKEN`, `TOSSBOX_CONFIG` for later steps |
+| `export-env` | `false` | Also export `TOSSBOX_TOKEN` to all later steps (`TOSSBOX_URL` and `TOSSBOX_CONFIG` are always exported). Opt-in: later steps, including third-party actions, can read it |
 | `tb-version` | action tag, else `latest` | tb release to download, or `source` to build tb from the action's source with Go |
 | `tb-path` | | Use an existing tb binary |
 

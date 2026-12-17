@@ -61,3 +61,9 @@ test('inputs', () => {
   process.env.INPUT_WAIT = 'maybe';
   assert.throws(() => lib.boolInput('wait', true));
 });
+
+test('envExports only includes the token on request', () => {
+  const a = { url: 'https://t.example', token: 'tbt_secret', config: '/tmp/c.json' };
+  assert.deepStrictEqual(lib.envExports({ ...a, exportToken: false }), { TOSSBOX_URL: a.url, TOSSBOX_CONFIG: a.config });
+  assert.deepStrictEqual(lib.envExports({ ...a, exportToken: true }), { TOSSBOX_URL: a.url, TOSSBOX_CONFIG: a.config, TOSSBOX_TOKEN: a.token });
+});

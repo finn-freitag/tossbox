@@ -64,9 +64,9 @@ inputs:
     required: false
     default: "true"
   export-env:
-    description: Export TOSSBOX_URL, TOSSBOX_TOKEN and TOSSBOX_CONFIG so later steps can run `tb ssh`, `tb show`, ... without arguments
+    description: Also export the API token as TOSSBOX_TOKEN to all later steps (TOSSBOX_URL and TOSSBOX_CONFIG are always exported), so they can run `tb ssh`, `tb show`, ... without arguments. Off by default because every later step, including third-party actions, can read the token; the alternative is `env: TOSSBOX_TOKEN` on the steps that need tb
     required: false
-    default: "true"
+    default: "false"
   tb-version:
     description: tb release to download (e.g. v1.4.0), "latest", or "source" to build from the action's source with Go. Default the action's own tag, else latest
     required: false
