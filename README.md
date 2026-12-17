@@ -157,10 +157,10 @@ All configuration uses environment variables (see [.env.example](.env.example)).
 | `TOSSBOX_OIDC_REDIRECT_URL` | `<public URL>/api/auth/oidc/callback` | Redirect URI registered at the provider |
 | `TOSSBOX_OIDC_USERNAME_CLAIM` | `preferred_username` | Claim new usernames are taken from |
 | `TOSSBOX_OIDC_GROUPS_CLAIM` | `groups` | Claim with the user's groups |
-| `TOSSBOX_OIDC_ALLOWED_GROUPS` | | Only members of these groups (comma separated) may log in |
+| `TOSSBOX_OIDC_ALLOWED_GROUPS` | | **Set this unless the issuer is private to you.** Only members of these groups (comma separated) may log in |
 | `TOSSBOX_OIDC_ADMIN_GROUPS` | | Members become admins, everybody else users, on every login |
 | `TOSSBOX_OIDC_AUTO_CREATE` | `true` | Create unknown users on first login (quota: Settings → new user quota) |
-| `TOSSBOX_OIDC_LINK_BY_EMAIL` | `true` | Link a first login to the local user with the same **verified** email |
+| `TOSSBOX_OIDC_LINK_BY_EMAIL` | `false` | Link a first login to the local user with the same **verified** email (also admins!) |
 | `TOSSBOX_PASSWORD_LOGIN` | `true` | `false` = only single sign-on (API tokens still work) |
 
 Runtime settings such as overcommit, default services, password length, default TTL, public VNC and the off-node backup policy are edited by admins in the UI (**Settings**) and stored in the database.
@@ -186,7 +186,7 @@ Runtime settings such as overcommit, default services, password length, default 
 - **Sharing:** on a device page, **Share** gives other users access by username: `viewer` (status only), `user` (credentials, console, power) or `manager` (also extend, rename, allowlist, backups, password reset). Only the owner and admins delete, share or set the TTL. Shared devices count against the owner's quota.
 - **Notifications:** under **Profile → Notifications** users add webhook, ntfy or email channels and pick events (device expires soon, ready, expired, deleted, failed, backup created/failed). Admins can add global channels (also node offline/online) under **Settings**. Email needs `TOSSBOX_SMTP_*`; links need `TOSSBOX_PUBLIC_URL`.
 - **Extend:** devices with a TTL have an **Extend** button (+1 h, +4 h, custom) within the owner's maximum TTL. Expiry notifications carry a signed one-click link (ntfy "Extend 1h" button; in emails it opens a confirmation page). Each link works once, for one device, until it expires.
-- **Webhook security:** webhook and ntfy URLs must be http(s); link-local addresses (cloud metadata) are always refused, and **Settings → Block private notification targets** also refuses loopback and private networks (checked at connect time, redirects are not followed). Turn it on if untrusted users can create channels and the dashboard can reach internal services.
+- **Webhook security:** webhook and ntfy URLs must be http(s); link-local addresses (cloud metadata) are always refused, and **Settings → Block private notification targets** also refuses loopback and private networks (checked at connect time, redirects are not followed). It is on by default (new installs); turn it off only if all users are trusted and need internal targets.
 
 ## Single sign-on (OIDC)
 
@@ -231,7 +231,7 @@ TOSSBOX_OIDC_SCOPES=openid,profile,email,groups
 TOSSBOX_OIDC_BUTTON_LABEL=Sign in with Pocket ID
 ```
 
-Logins are matched by issuer and subject. A first login is linked to an existing local user only through an email address the provider marks as verified (admins set user emails in **Users**); otherwise a new user is created (`TOSSBOX_OIDC_AUTO_CREATE`) with the quota from **Settings → New user quota**. With `TOSSBOX_PASSWORD_LOGIN=false` the password form disappears; to recover from a broken provider set it back to `true` and restart.
+Logins are matched by issuer and subject. A first login is linked to an existing local user only if `TOSSBOX_OIDC_LINK_BY_EMAIL=true` (off by default: whoever controls a verified address at the provider would take over the local account with that email, including admins) and the provider marks the email as verified (admins set user emails in **Users**); otherwise a new user is created (`TOSSBOX_OIDC_AUTO_CREATE`, on by default: everybody who can authenticate at the issuer gets an account, so restrict access with `TOSSBOX_OIDC_ALLOWED_GROUPS` or the provider's application assignment, or set `AUTO_CREATE=false` and pre-create users) with the quota from **Settings → New user quota**. With `TOSSBOX_PASSWORD_LOGIN=false` the password form disappears; to recover from a broken provider set it back to `true` and restart.
 
 ## API
 

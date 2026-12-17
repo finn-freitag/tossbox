@@ -95,7 +95,7 @@ func (c *Config) loadAccounts() error {
 	if o.AutoCreate, err = boolEnv("TOSSBOX_OIDC_AUTO_CREATE", true); err != nil {
 		return err
 	}
-	if o.LinkByEmail, err = boolEnv("TOSSBOX_OIDC_LINK_BY_EMAIL", true); err != nil {
+	if o.LinkByEmail, err = boolEnv("TOSSBOX_OIDC_LINK_BY_EMAIL", false); err != nil {
 		return err
 	}
 	hasOpenID := false
