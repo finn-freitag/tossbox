@@ -82,10 +82,26 @@ func (s *Server) oidcClient(ctx context.Context) (*oidcClient, error) {
 	return c, nil
 }
 
-// safeRedirect only allows local paths.
+// safeRedirect only allows local paths. Browsers strip tabs and newlines
+// and treat backslashes like slashes when resolving a Location header, so
+// anything containing control characters or backslashes is refused, and
+// the value must parse as a plain path (no scheme, no host).
 func safeRedirect(p string) string {
-	if p == "" || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.HasPrefix(p, "/\\") ||
-		strings.HasPrefix(p, "/api/") || strings.ContainsAny(p, "\r\n") {
+	if p == "" || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.HasPrefix(p, "/api/") ||
+		strings.ContainsRune(p, '\\') {
+		return "/"
+	}
+	for i := 0; i < len(p); i++ {
+		if p[i] < 0x20 || p[i] == 0x7f {
+			return "/"
+		}
+	}
+	u, err := url.Parse(p)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil || !strings.HasPrefix(u.Path, "/") ||
+		strings.HasPrefix(u.Path, "//") {
+		return "/"
+	}
+	if dec, err := url.PathUnescape(u.Path); err != nil || strings.HasPrefix(dec, "//") {
 		return "/"
 	}
 	return p

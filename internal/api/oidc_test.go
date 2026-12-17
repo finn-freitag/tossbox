@@ -5,6 +5,9 @@ import "testing"
 func TestSafeRedirect(t *testing.T) {
 	for in, want := range map[string]string{
 		"": "/", "//evil.example": "/", "https://evil.example": "/", "/\\evil.example": "/", "/api/auth/logout": "/",
+		"/\t/evil.example": "/", "/\n/evil.example": "/", "/\x00/x": "/", "/\x7f/x": "/", "/\v/evil.example": "/",
+		"/%2f/evil.example": "/", "/a\\b": "/", "/ok\\": "/", "///evil.example": "/", "/api/x": "/",
+		"evil.example": "/", "http://evil.example/": "/", "javascript:alert(1)": "/", "/%09/x": "/%09/x",
 		"/devices": "/devices", "/devices/1?x=y": "/devices/1?x=y", "/a\r\nSet-Cookie: x": "/",
 	} {
 		if got := safeRedirect(in); got != want {
