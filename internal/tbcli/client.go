@@ -26,7 +26,21 @@ type Client struct {
 
 // NewClient returns a client for baseURL with a sensible timeout.
 func NewClient(baseURL, token string) *Client {
-	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), Token: token, HTTP: &http.Client{Timeout: 60 * time.Second}}
+	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), Token: token, HTTP: &http.Client{Timeout: 60 * time.Second, CheckRedirect: dropAuthOnRedirect}}
+}
+
+// dropAuthOnRedirect follows redirects but never sends the bearer token to
+// another host or over a downgraded scheme (https -> http), where a
+// misconfigured proxy or a man in the middle could read it.
+func dropAuthOnRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	first := via[0]
+	if req.URL.Host != first.URL.Host || (first.URL.Scheme == "https" && req.URL.Scheme != "https") {
+		req.Header.Del("Authorization")
+	}
+	return nil
 }
 
 // APIError is a non-2xx answer of the API ({"error": "...", "code": "..."}).
