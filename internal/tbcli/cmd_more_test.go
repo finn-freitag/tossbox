@@ -162,6 +162,23 @@ func TestBackupDownload(t *testing.T) {
 		t.Errorf("range header: %q", r.Header.Get("Range"))
 	}
 
+	// Resuming an already complete file (HTTP 416) succeeds after the
+	// checksum check; a longer file is an error.
+	ta.mustRun(t, "backup", "download", id, "-o", dst, "--continue")
+	if got, _ := os.ReadFile(dst); string(got) != string(f.more.payload) {
+		t.Errorf("complete file changed: %d bytes", len(got))
+	}
+	long := filepath.Join(dir, "long.tar")
+	os.WriteFile(long, append(append([]byte{}, f.more.payload...), 'x'), 0o600)
+	if code := ta.run("backup", "download", id, "-o", long, "--continue"); code == 0 {
+		t.Error("file longer than the backup accepted")
+	}
+	full := filepath.Join(dir, "fullbad.tar")
+	os.WriteFile(full, []byte(strings.Repeat("X", len(f.more.payload))), 0o600)
+	if code := ta.run("backup", "download", id, "-o", full, "--continue"); code == 0 || !strings.Contains(ta.errb.String(), "checksum mismatch") {
+		t.Errorf("corrupt complete file: exit %d %s", code, ta.errb)
+	}
+
 	// A resume with a corrupt head is detected by the checksum.
 	bad := filepath.Join(dir, "bad.tar")
 	os.WriteFile(bad, []byte(strings.Repeat("X", 300)), 0o600)

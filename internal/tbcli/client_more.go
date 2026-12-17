@@ -201,6 +201,19 @@ func (c *Client) DownloadBackup(ctx context.Context, id string, offset int64, w 
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && offset > 0 {
+		// The local file may already be complete: the server answers
+		// "bytes */<size>" when offset is at or past the end.
+		if total, ok := strings.CutPrefix(resp.Header.Get("Content-Range"), "bytes */"); ok {
+			if n, err := strconv.ParseInt(total, 10, 64); err == nil && n == offset {
+				dl := &Download{Offset: offset, Size: n, SHA256: resp.Header.Get("X-Content-SHA256")}
+				if _, params, err := mime.ParseMediaType(resp.Header.Get("Content-Disposition")); err == nil {
+					dl.Filename = safeFilename(params["filename"])
+				}
+				return dl, nil
+			}
+		}
+	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		return nil, apiError(http.MethodGet, p, resp.StatusCode, raw)

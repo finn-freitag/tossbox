@@ -145,6 +145,11 @@ func (f *fakeAPI) download(w http.ResponseWriter, r *http.Request) {
 	data := m.payload
 	if h := r.Header.Get("Range"); h != "" {
 		start, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(h, "bytes="), "-"))
+		if start >= len(data) {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", len(data)))
+			w.WriteHeader(416)
+			return
+		}
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(data)-1, len(data)))
 		w.Header().Set("Content-Length", strconv.Itoa(len(data)-start))
 		w.WriteHeader(206)
