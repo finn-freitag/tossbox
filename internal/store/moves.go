@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -134,6 +136,10 @@ func (s *Store) SetMoveTargetStatus(ctx context.Context, id, state string, ready
 // artifact is added, the move enters "exporting".
 func (s *Store) StartMoveExport(ctx context.Context, m *Move, backupID string, a *Artifact) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
+		// The move must still be queued (it may have been rolled back).
+		if err := claimMoveState(ctx, tx, m.ID, MoveQueued); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `UPDATE devices SET power='stopped', restart_pending=false, revision=revision+1, updated_at=now()
 			WHERE id=$1 AND node_id=$2 AND NOT deleting`, m.DeviceID, m.SourceNodeID)
 		if err != nil {
@@ -150,7 +156,7 @@ func (s *Store) StartMoveExport(ctx context.Context, m *Move, backupID string, a
 			return err
 		}
 		_, err = tx.Exec(ctx, `UPDATE device_moves SET state='exporting', backup_id=$2, artifact_id=$3,
-			message='Stopping and backing up on the source node', phase_at=now(), updated_at=now() WHERE id=$1`, m.ID, backupID, a.ID)
+			message='Stopping and backing up on the source node', phase_at=now(), updated_at=now() WHERE id=$1 AND state='queued'`, m.ID, backupID, a.ID)
 		return err
 	})
 }
@@ -161,6 +167,9 @@ func (s *Store) StartMoveExport(ctx context.Context, m *Move, backupID string, a
 // deletes them with the device) and the move is done.
 func (s *Store) CutoverMove(ctx context.Context, m *Move) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
+		if err := claimMoveState(ctx, tx, m.ID, MoveRestoring); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `UPDATE devices SET node_id=$2, power=$3, restore_revision=$4, restore_applied_revision=$4,
 			restore_backup_id='', restore_artifact_id=NULL, restore_error='', state=coalesce(nullif($5, ''), state), ready=$6,
 			applied_resources=NULL, resources_pending=false, resize_error='', revision=revision+1, updated_at=now()
@@ -174,7 +183,7 @@ func (s *Store) CutoverMove(ctx context.Context, m *Move) error {
 		if _, err := tx.Exec(ctx, `DELETE FROM device_backups WHERE device_id=$1 AND (node_id=$2 OR node_id IS NULL)`, m.DeviceID, m.SourceNodeID); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE device_moves SET state='done', message='Moved', error='', phase_at=now(), updated_at=now() WHERE id=$1`, m.ID)
+		_, err = tx.Exec(ctx, `UPDATE device_moves SET state='done', message='Moved', error='', phase_at=now(), updated_at=now() WHERE id=$1 AND state='restoring'`, m.ID)
 		return err
 	})
 }
@@ -183,6 +192,11 @@ func (s *Store) CutoverMove(ctx context.Context, m *Move) error {
 // source with its previous power state, the move backup is dropped.
 func (s *Store) RollbackMove(ctx context.Context, m *Move, state, errMsg string) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
+		// Conditional on the state the caller saw: if the move has advanced
+		// meanwhile, nothing is touched and the caller must re-read.
+		if err := claimMoveState(ctx, tx, m.ID, m.State); err != nil {
+			return err
+		}
 		if m.State != MoveQueued {
 			if _, err := tx.Exec(ctx, `UPDATE devices SET power=$3, revision=revision+1, updated_at=now() WHERE id=$1 AND node_id=$2`,
 				m.DeviceID, m.SourceNodeID, m.PrevPower); err != nil {
@@ -194,7 +208,7 @@ func (s *Store) RollbackMove(ctx context.Context, m *Move, state, errMsg string)
 				return err
 			}
 		}
-		_, err := tx.Exec(ctx, `UPDATE device_moves SET state=$2, error=$3, message='', phase_at=now(), updated_at=now() WHERE id=$1`, m.ID, state, errMsg)
+		_, err := tx.Exec(ctx, `UPDATE device_moves SET state=$2, error=$3, message='', phase_at=now(), updated_at=now() WHERE id=$1 AND state=$4`, m.ID, state, errMsg, m.State)
 		return err
 	})
 }
@@ -207,6 +221,25 @@ func (s *Store) SetNodeDraining(ctx context.Context, id string, draining bool) e
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
+	}
+	return nil
+}
+
+// ErrMoveChanged is returned when a move isn't in the state the caller
+// expected any more (it advanced or ended concurrently).
+var ErrMoveChanged = fmt.Errorf("%w: the move changed state", ErrConflict)
+
+// claimMoveState locks the move row and checks it is in the expected state.
+func claimMoveState(ctx context.Context, tx pgx.Tx, id, expected string) error {
+	var state string
+	if err := tx.QueryRow(ctx, `SELECT state FROM device_moves WHERE id=$1 FOR UPDATE`, id).Scan(&state); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if state != expected {
+		return ErrMoveChanged
 	}
 	return nil
 }

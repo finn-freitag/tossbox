@@ -266,6 +266,9 @@ func (s *Service) advanceMove(ctx context.Context, id string) {
 		bid := uuid.NewString()
 		a := s.backupArtifact(d, bid, "Move of "+d.Name, store.ArtifactPurposeMove)
 		if err := s.store.StartMoveExport(ctx, m, bid, a); err != nil {
+			if errors.Is(err, store.ErrMoveChanged) {
+				return // rolled back or advanced concurrently
+			}
 			s.rollbackMove(ctx, m, d, store.MoveFailed, "starting the move failed: "+err.Error())
 			return
 		}
@@ -531,16 +534,33 @@ func (s *Service) UndrainNode(ctx context.Context, p Principal, nodeID string) (
 	if err := s.store.SetNodeDraining(ctx, nodeID, false); err != nil {
 		return nil, err
 	}
-	if moves, err := s.store.ListActiveMoves(ctx); err == nil {
-		for _, m := range moves {
-			if m.SourceNodeID == nodeID && m.Drain && m.State == store.MoveQueued {
-				s.store.RollbackMove(ctx, m, store.MoveCancelled, "node no longer draining")
-			}
-		}
-	}
+	s.cancelQueuedDrainMoves(ctx, nodeID)
 	s.store.Audit(ctx, p.User.ID, "node.undrain", nodeID, nil)
 	s.publishNode(ctx, nodeID)
 	return s.DrainStatus(ctx, nodeID)
+}
+
+// cancelQueuedDrainMoves rolls back the queued moves of a drain. Under
+// moveMu (like advanceMove) with the move re-read, so a move that has just
+// started isn't rolled back from a stale view.
+func (s *Service) cancelQueuedDrainMoves(ctx context.Context, nodeID string) {
+	moves, err := s.store.ListActiveMoves(ctx)
+	if err != nil {
+		return
+	}
+	for _, m := range moves {
+		if m.SourceNodeID != nodeID || !m.Drain || m.State != store.MoveQueued {
+			continue
+		}
+		s.moveMu.Lock()
+		cur, err := s.store.GetMove(ctx, m.ID)
+		if err == nil && cur.State == store.MoveQueued {
+			if d, err := s.store.GetDevice(ctx, cur.DeviceID); err == nil {
+				s.rollbackMove(ctx, cur, d, store.MoveCancelled, "node no longer draining")
+			}
+		}
+		s.moveMu.Unlock()
+	}
 }
 
 // DrainStatus returns the node, its recent moves and the devices still on
