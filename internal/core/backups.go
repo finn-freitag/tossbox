@@ -365,33 +365,51 @@ func (s *Service) scheduledBackup(ctx context.Context, d *store.Device) error {
 		return err
 	}
 	s.log.Info("scheduled backup requested", "device", d.ID, "hostname", d.Hostname, "backup", b.ID)
-	// Prune: keep the newest `keep` scheduled backups that didn't fail
-	// (counting the new one), delete older and failed ones.
-	keep := max(d.BackupKeep, 1)
-	sched := []store.Backup{b}
-	for _, x := range slices.Backward(d.Backups) {
-		if x.Scheduled && !x.Internal && (x.NodeID == "" || x.NodeID == d.NodeID) {
-			sched = append(sched, x)
-		}
-	}
+	return s.pruneScheduled(ctx, d)
+}
+
+// scheduledPrune picks the scheduled backups to delete: failed ones, and
+// ready ones beyond the newest `keep` ready ones. Pending and creating
+// backups are neither counted nor deleted, so the newest ready backup always
+// survives while a newer one isn't finished (or if it fails).
+func scheduledPrune(d *store.Device, keep int) []store.Backup {
+	keep = max(keep, 1)
+	var out []store.Backup
 	kept := 0
-	for _, x := range sched {
-		if x.State == store.BackupFailed || kept >= keep {
-			if x.State == store.BackupCreating || (d.RestoreRevision != d.RestoreAppliedRevision && d.RestoreBackupID == x.ID) {
-				continue
-			}
-			if err := s.store.DeleteBackup(ctx, d.ID, x.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
-				return err
-			}
-			// Rotating backups rotate off the node as well.
-			if x.Export != nil {
-				if a, err := s.store.GetArtifact(ctx, x.Export.ArtifactID); err == nil {
-					s.deleteArtifact(ctx, a)
-				}
-			}
+	for _, x := range slices.Backward(d.Backups) {
+		if !x.Scheduled || x.Internal || (x.NodeID != "" && x.NodeID != d.NodeID) {
 			continue
 		}
-		kept++
+		switch x.State {
+		case store.BackupReady:
+			if kept < keep {
+				kept++
+				continue
+			}
+		case store.BackupFailed:
+		default:
+			continue
+		}
+		if d.RestoreRevision != d.RestoreAppliedRevision && d.RestoreBackupID == x.ID {
+			continue
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+// pruneScheduled rotates scheduled backups (and their off-node copies).
+func (s *Service) pruneScheduled(ctx context.Context, d *store.Device) error {
+	for _, x := range scheduledPrune(d, d.BackupKeep) {
+		if err := s.store.DeleteBackup(ctx, d.ID, x.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		// Rotating backups rotate off the node as well.
+		if x.Export != nil {
+			if a, err := s.store.GetArtifact(ctx, x.Export.ArtifactID); err == nil {
+				s.deleteArtifact(ctx, a)
+			}
+		}
 	}
 	return nil
 }
