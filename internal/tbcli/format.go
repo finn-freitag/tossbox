@@ -163,6 +163,10 @@ func shortID(id string) string {
 // stateString combines state and readiness for tables.
 func stateString(d *Device) string {
 	switch {
+	case d.StartPending != nil:
+		return "starting soon"
+	case d.Power == "stopped" && d.Preempted != nil:
+		return "preempted"
 	case d.State == "running" && d.Ready:
 		return "ready"
 	case d.State == "running":

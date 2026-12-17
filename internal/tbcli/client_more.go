@@ -327,3 +327,48 @@ func (c *Client) Undrain(ctx context.Context, nodeID string) (*DrainStatus, []by
 	raw, err := c.do(ctx, http.MethodPost, "/api/nodes/"+esc(nodeID)+"/undrain", nil, &v)
 	return &v, raw, err
 }
+
+// ---- folders
+
+// Folder is a folder of devices (in a device it only has ID and Name for
+// the owner, the name alone for share recipients).
+type Folder struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Color    string `json:"color"`
+	Owner    Ref    `json:"owner"`
+	Priority string `json:"priority"`
+	Order    int    `json:"sort_order"`
+	Devices  int    `json:"devices"`
+}
+
+// Folders lists the caller's folders (admins: all=true for everybody's).
+func (c *Client) Folders(ctx context.Context, all bool) ([]Folder, []byte, error) {
+	path := "/api/folders"
+	if all {
+		path += "?all=true"
+	}
+	var v []Folder
+	raw, err := c.do(ctx, http.MethodGet, path, nil, &v)
+	return v, raw, err
+}
+
+// CreateFolder creates a folder.
+func (c *Client) CreateFolder(ctx context.Context, body map[string]any) (*Folder, []byte, error) {
+	var v Folder
+	raw, err := c.do(ctx, http.MethodPost, "/api/folders", body, &v)
+	return &v, raw, err
+}
+
+// UpdateFolder changes a folder.
+func (c *Client) UpdateFolder(ctx context.Context, id string, body map[string]any) (*Folder, []byte, error) {
+	var v Folder
+	raw, err := c.do(ctx, http.MethodPatch, "/api/folders/"+esc(id), body, &v)
+	return &v, raw, err
+}
+
+// DeleteFolder deletes a folder (its devices become unfiled).
+func (c *Client) DeleteFolder(ctx context.Context, id string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/api/folders/"+esc(id), nil, nil)
+	return err
+}

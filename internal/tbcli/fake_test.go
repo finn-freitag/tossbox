@@ -31,8 +31,11 @@ type fakeAPI struct {
 	readyAfter int // GETs of a device until it becomes ready
 	polls      map[string]int
 	failOn     map[string]*apiErr // "METHOD /path" -> error
-	requests   []recorded
-	more       fakeMore
+	// failPreempt answers a start without "preempt" with 409 no_capacity
+	// and a candidate list.
+	failPreempt *apiErr
+	requests    []recorded
+	more        fakeMore
 }
 
 type apiErr struct {
@@ -252,6 +255,11 @@ func (f *fakeAPI) deviceRoute(w http.ResponseWriter, r *http.Request, rec record
 		}
 		f.write(w, 200, d)
 	case len(parts) == 1 && r.Method == http.MethodPatch:
+		if e := f.failPreempt; e != nil && rec.Body["power"] == "running" && rec.Body["preempt"] != true {
+			f.write(w, e.status, map[string]any{"error": e.msg, "code": e.code, "preemption": map[string]any{"possible": true, "freed_ram_mb": 4096,
+				"candidates": []any{map[string]any{"id": "c1", "name": "scratch", "owner": map[string]any{"username": "finn"}, "priority": "low", "ram_mb": 4096}}}})
+			return
+		}
 		for k, v := range rec.Body {
 			d[k] = v
 			if k == "power" && v == "stopped" {

@@ -63,6 +63,7 @@ func cmdResize(cx *cmdCtx, args []string) error {
 	ram := fs.String("ram", "", "RAM, e.g. 8G (plain number = MiB)")
 	disk := fs.String("disk", "", "disk size, e.g. 200G (plain number = GiB; can only grow)")
 	apply := fs.String("apply", "auto", "auto (live if possible), next_restart or restart")
+	preempt := fs.Bool("preempt", false, "stop running devices with a lower priority if the node lacks the RAM")
 	pos, _, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -104,9 +105,18 @@ func cmdResize(cx *cmdCtx, args []string) error {
 	if err != nil {
 		return err
 	}
-	if d, err = cx.cl.Resize(cx.ctx, d.ID, body); err != nil {
+	if *preempt {
+		body["preempt"] = true
+	}
+	nd, err := cx.cl.Resize(cx.ctx, d.ID, body)
+	if err != nil && !*preempt && cx.retryPreempt(err) {
+		body["preempt"] = true
+		nd, err = cx.cl.Resize(cx.ctx, d.ID, body)
+	}
+	if err != nil {
 		return err
 	}
+	d = nd
 	if cx.json {
 		return cx.printJSON(d.Raw)
 	}

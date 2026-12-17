@@ -21,6 +21,7 @@ type fakeMore struct {
 	moves     []map[string]any
 	movePolls int
 	draining  map[string]bool
+	org       fakeOrg
 }
 
 var fakeNodes = []any{
@@ -49,6 +50,9 @@ func (f *fakeAPI) addOffNode(id, name, device string, exists bool, created time.
 // moreRoute serves the non-device endpoints; it reports whether it did.
 func (f *fakeAPI) moreRoute(w http.ResponseWriter, r *http.Request, rec recorded) bool {
 	path, m := r.URL.Path, &f.more
+	if f.orgRoute(w, r, rec) {
+		return true
+	}
 	switch {
 	case path == "/api/nodes" && r.Method == http.MethodGet:
 		f.write(w, 200, fakeNodes)

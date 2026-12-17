@@ -150,6 +150,11 @@ func cmdCreate(cx *cmdCtx, args []string) error {
 	fs.Var(&gpu, "gpu", "share the node's GPU (--gpu=false to disable; default: template default)")
 	licensePool := fs.String("license-pool", "", "Windows license pool")
 	stopped := fs.Bool("stopped", false, "create powered off")
+	folder := fs.String("folder", "", "put the device into this folder (name or ID)")
+	var tags stringList
+	fs.Var(&tags, "tag", "tag for the device (repeatable or comma-separated)")
+	priority := fs.String("priority", "", "priority: low, normal, high or critical (admins); default: the folder's, else normal")
+	preempt := fs.Bool("preempt", false, "stop running devices with a lower priority if no node has room (asks on a terminal)")
 	wait := fs.Bool("wait", false, "wait until the device is ready")
 	timeout := fs.Duration("timeout", defaultWaitTimeout, "maximum time to wait with --wait")
 	format := fs.String("format", "", "print the device with a Go template, e.g. '{{.ID}}'")
@@ -240,7 +245,26 @@ func cmdCreate(cx *cmdCtx, args []string) error {
 			return usageErrorf("--wait and --stopped don't go together")
 		}
 	}
+	if *folder != "" {
+		f, err := cx.folderByRef(*folder)
+		if err != nil {
+			return err
+		}
+		req.FolderID = f.ID
+	}
+	req.Tags = tags
+	if *priority != "" {
+		if !validPriority(*priority) {
+			return usageErrorf("--priority must be %s", strings.Join(priorityNames, ", "))
+		}
+		req.Priority = strings.ToLower(*priority)
+	}
+	req.Preempt = *preempt
 	d, err := cl.CreateDevice(cx.ctx, req)
+	if err != nil && !req.Preempt && cx.retryPreempt(err) {
+		req.Preempt = true
+		d, err = cl.CreateDevice(cx.ctx, req)
+	}
 	if err != nil {
 		var ae *APIError
 		if errors.As(err, &ae) && ae.Code == "validation" && strings.Contains(ae.Message, "ttl_hours") {
@@ -279,6 +303,9 @@ func cmdList(cx *cmdCtx, args []string) error {
 	mine := fs.Bool("mine", false, "admins: only own devices")
 	quiet := fs.Bool("q", false, "print only IDs")
 	format := fs.String("format", "", "print each device with a Go template")
+	folder := fs.String("folder", "", "only devices in this folder (name or ID; none = unfiled)")
+	var tags stringList
+	fs.Var(&tags, "tag", "only devices with this tag (repeatable: all must match)")
 	if err := mustNoArgs(fs, args); err != nil {
 		return err
 	}
@@ -286,7 +313,7 @@ func cmdList(cx *cmdCtx, args []string) error {
 	if err != nil {
 		return err
 	}
-	list, raw, err := cl.Devices(cx.ctx, *mine)
+	list, raw, err := cl.DevicesFiltered(cx.ctx, *mine, DeviceFilter{Folder: *folder, Tags: tags})
 	if err != nil {
 		return err
 	}
@@ -309,10 +336,21 @@ func cmdList(cx *cmdCtx, args []string) error {
 		owners[d.Owner.Username] = true
 	}
 	showOwner := len(owners) > 1
+	showFolder, showTags, showPrio := false, false, false
+	for _, d := range list {
+		showFolder = showFolder || d.Folder != nil
+		showTags = showTags || len(d.Tags) > 0
+		showPrio = showPrio || (d.EffectivePriority != "" && d.EffectivePriority != "normal")
+	}
 	tw := newTable(cx.Stdout)
 	hdr := "ID\tNAME\tTEMPLATE\tSTATE\tNODE\tRESOURCES\tEXPIRES"
-	if showOwner {
-		hdr += "\tOWNER"
+	for _, opt := range []struct {
+		show bool
+		name string
+	}{{showFolder, "FOLDER"}, {showPrio, "PRIORITY"}, {showTags, "TAGS"}, {showOwner, "OWNER"}} {
+		if opt.show {
+			hdr += "\t" + opt.name
+		}
 	}
 	fmt.Fprintln(tw, hdr)
 	now := time.Now()
@@ -323,6 +361,15 @@ func cmdList(cx *cmdCtx, args []string) error {
 			node = d.Node.Name
 		}
 		line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%s", shortID(d.ID), d.Name, d.Template.ID, stateString(d), node, resString(d.Resources), expiresIn(d, now))
+		if showFolder {
+			line += "\t" + orDash(folderName(d))
+		}
+		if showPrio {
+			line += "\t" + orDash(d.EffectivePriority)
+		}
+		if showTags {
+			line += "\t" + orDash(strings.Join(d.Tags, ","))
+		}
 		if showOwner {
 			line += "\t" + d.Owner.Username
 		}
@@ -378,6 +425,25 @@ func (cx *cmdCtx) printDevice(d *Device, showPassword bool) error {
 		row("Node", fmt.Sprintf("%s (%s)", d.Node.Name, d.Driver))
 	}
 	row("Resources", resString(d.Resources))
+	if d.Folder != nil {
+		row("Folder", d.Folder.Name)
+	}
+	if len(d.Tags) > 0 {
+		row("Tags", strings.Join(d.Tags, ", "))
+	}
+	if d.EffectivePriority != "" {
+		prio := d.EffectivePriority
+		if d.Priority == "" && prio != "normal" {
+			prio += " (from its folder)"
+		}
+		row("Priority", prio)
+	}
+	if d.Preempted != nil {
+		row("Preempted", fmt.Sprintf("stopped %s: %s", d.Preempted.At.Local().Format("2006-01-02 15:04"), d.Preempted.Reason))
+	}
+	if d.StartPending != nil {
+		row("Start", "waiting for stopped devices to shut down (until "+d.StartPending.Deadline.Local().Format("15:04")+")")
+	}
 	row("Host", d.Host())
 	if d.NetworkPolicy != "" {
 		row("Network", d.NetworkPolicy+", exposure "+d.Exposure)
@@ -510,8 +576,16 @@ func (cx *cmdCtx) waitFor(d *Device, timeout time.Duration, what string, quiet b
 	}
 }
 
+func folderName(d *Device) string {
+	if d.Folder == nil {
+		return ""
+	}
+	return d.Folder.Name
+}
+
 func setPower(cx *cmdCtx, args []string, power string) error {
 	fs := cx.flags(true)
+	preempt := fs.Bool("preempt", false, "start: stop running devices with a lower priority if the node has no room (asks on a terminal)")
 	wait := fs.Bool("wait", false, "wait until the device is ready (start) or stopped (stop)")
 	timeout := fs.Duration("timeout", defaultWaitTimeout, "maximum time to wait")
 	pos, _, err := parse(fs, args)
@@ -526,7 +600,7 @@ func setPower(cx *cmdCtx, args []string, power string) error {
 	if err != nil {
 		return err
 	}
-	if d, err = cx.cl.UpdateDevice(cx.ctx, d.ID, map[string]any{"power": power}); err != nil {
+	if d, err = cx.setDevicePower(d, power, *preempt); err != nil {
 		return err
 	}
 	if *wait {
@@ -542,11 +616,29 @@ func setPower(cx *cmdCtx, args []string, power string) error {
 		return cx.printJSON(d.Raw)
 	}
 	verb := map[string]string{"running": "Starting", "stopped": "Stopping"}[power]
+	if d.StartPending != nil {
+		verb = "Starting (after the stopped devices have shut down)"
+	}
 	if *wait {
 		verb = map[string]string{"running": "Started", "stopped": "Stopped"}[power]
 	}
 	fmt.Fprintf(cx.Stdout, "%s %s.\n", verb, d.Name)
 	return nil
+}
+
+// setDevicePower turns a device on or off. If a start fails for lack of
+// capacity, it offers to stop devices with a lower priority.
+func (cx *cmdCtx) setDevicePower(d *Device, power string, preempt bool) (*Device, error) {
+	body := map[string]any{"power": power}
+	if preempt && power == "running" {
+		body["preempt"] = true
+	}
+	nd, err := cx.cl.UpdateDevice(cx.ctx, d.ID, body)
+	if err != nil && power == "running" && !preempt && cx.retryPreempt(err) {
+		body["preempt"] = true
+		nd, err = cx.cl.UpdateDevice(cx.ctx, d.ID, body)
+	}
+	return nd, err
 }
 
 func cmdStart(cx *cmdCtx, args []string) error { return setPower(cx, args, "running") }
@@ -555,6 +647,7 @@ func cmdStop(cx *cmdCtx, args []string) error  { return setPower(cx, args, "stop
 func cmdRestart(cx *cmdCtx, args []string) error {
 	fs := cx.flags(true)
 	wait := fs.Bool("wait", false, "wait until the device is ready again")
+	preempt := fs.Bool("preempt", false, "stop running devices with a lower priority if the node has no room")
 	timeout := fs.Duration("timeout", defaultWaitTimeout, "maximum time to wait for each step")
 	pos, _, err := parse(fs, args)
 	if err != nil {
@@ -576,7 +669,7 @@ func cmdRestart(cx *cmdCtx, args []string) error {
 			return err
 		}
 	}
-	if d, err = cx.cl.UpdateDevice(cx.ctx, d.ID, map[string]any{"power": "running"}); err != nil {
+	if d, err = cx.setDevicePower(d, "running", *preempt); err != nil {
 		return err
 	}
 	if *wait {

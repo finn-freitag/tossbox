@@ -48,6 +48,22 @@ type APIError struct {
 	Status  int
 	Code    string
 	Message string
+	// Preemption is set on a 409 no_capacity: the running devices that
+	// could be stopped to make room.
+	Preemption *Preemption
+}
+
+// Preemption is the "preemption" object of a 409 no_capacity answer.
+type Preemption struct {
+	Possible   bool `json:"possible"`
+	Candidates []struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		Owner    Ref    `json:"owner"`
+		Priority string `json:"priority"`
+		RAMMB    int64  `json:"ram_mb"`
+	} `json:"candidates"`
+	FreedRAMMB int64 `json:"freed_ram_mb"`
 }
 
 func (e *APIError) Error() string {
@@ -138,11 +154,12 @@ func (c *Client) doText(ctx context.Context, path string) ([]byte, error) {
 func apiError(method, path string, status int, raw []byte) *APIError {
 	ae := &APIError{Status: status}
 	var e struct {
-		Error string `json:"error"`
-		Code  string `json:"code"`
+		Error      string      `json:"error"`
+		Code       string      `json:"code"`
+		Preemption *Preemption `json:"preemption"`
 	}
 	if json.Unmarshal(raw, &e) == nil {
-		ae.Code, ae.Message = e.Code, e.Error
+		ae.Code, ae.Message, ae.Preemption = e.Code, e.Error, e.Preemption
 	}
 	if ae.Message == "" {
 		ae.Message = fmt.Sprintf("%s %s: HTTP %d", method, path, status)
@@ -317,6 +334,23 @@ type Device struct {
 		ID    string `json:"id"`
 		State string `json:"state"`
 	} `json:"move"`
+	// Folder (nil = none; recipients get the name only), tags and priority:
+	// Priority is the device's own (empty = inherited), EffectivePriority
+	// what counts.
+	Folder            *Folder  `json:"folder"`
+	Tags              []string `json:"tags"`
+	Priority          string   `json:"priority"`
+	EffectivePriority string   `json:"effective_priority"`
+	// Preempted: stopped to make room for another device.
+	Preempted *struct {
+		At     time.Time `json:"at"`
+		Reason string    `json:"reason"`
+	} `json:"preempted"`
+	// StartPending: starts when the devices stopped for it have shut down.
+	StartPending *struct {
+		Since    time.Time `json:"since"`
+		Deadline time.Time `json:"deadline"`
+	} `json:"start_pending"`
 
 	// Raw is the JSON object as sent by the server (for --json).
 	Raw json.RawMessage `json:"-"`
@@ -387,6 +421,10 @@ type CreateDeviceRequest struct {
 	Params        map[string]string `json:"params,omitempty"`
 	NetworkPolicy string            `json:"network_policy,omitempty"`
 	GPU           *bool             `json:"gpu,omitempty"`
+	FolderID      string            `json:"folder_id,omitempty"`
+	Tags          []string          `json:"tags,omitempty"`
+	Priority      string            `json:"priority,omitempty"`
+	Preempt       bool              `json:"preempt,omitempty"`
 }
 
 // LicenseRequest selects the Windows license option.
@@ -461,11 +499,33 @@ func (c *Client) CreateOptions(ctx context.Context) (*CreateOptions, error) {
 	return &v, err
 }
 
+// DeviceFilter selects devices by folder (ID or name; "none" = unfiled)
+// and tags (all must match).
+type DeviceFilter struct {
+	Folder string
+	Tags   []string
+}
+
 // Devices lists devices (own; admins: all unless mine).
 func (c *Client) Devices(ctx context.Context, mine bool) ([]Device, []byte, error) {
-	path := "/api/devices"
+	return c.DevicesFiltered(ctx, mine, DeviceFilter{})
+}
+
+// DevicesFiltered lists devices narrowed by folder and tags.
+func (c *Client) DevicesFiltered(ctx context.Context, mine bool, f DeviceFilter) ([]Device, []byte, error) {
+	q := url.Values{}
 	if mine {
-		path += "?all=false"
+		q.Set("all", "false")
+	}
+	if f.Folder != "" {
+		q.Set("folder", f.Folder)
+	}
+	for _, t := range f.Tags {
+		q.Add("tag", t)
+	}
+	path := "/api/devices"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
 	}
 	var raws []json.RawMessage
 	raw, err := c.do(ctx, http.MethodGet, path, nil, &raws)
