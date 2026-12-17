@@ -321,6 +321,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) error {
 
 // ---------------------------------------------------------------- SSE
 
+// SSEKeepalive is how often an event stream sends a keepalive and checks
+// that its session and role are still valid.
+var SSEKeepalive = 25 * time.Second
+
 func (s *Server) eventsHandler(w http.ResponseWriter, r *http.Request) error {
 	fl, ok := w.(http.Flusher)
 	if !ok {
@@ -338,13 +342,18 @@ func (s *Server) eventsHandler(w http.ResponseWriter, r *http.Request) error {
 	fmt.Fprint(w, "retry: 3000\n\n")
 	fl.Flush()
 
-	keep := time.NewTicker(25 * time.Second)
+	keep := time.NewTicker(SSEKeepalive)
 	defer keep.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
 			return nil
 		case <-keep.C:
+			// The principal was fixed at subscribe time: end the stream
+			// when the session is gone or the user was demoted/deleted.
+			if ai, err := s.authenticate(r); err != nil || ai.p.User.ID != p.User.ID || ai.p.IsAdmin() != p.IsAdmin() {
+				return nil
+			}
 			fmt.Fprint(w, ": keepalive\n\n")
 			fl.Flush()
 		case ev := <-sub.C:

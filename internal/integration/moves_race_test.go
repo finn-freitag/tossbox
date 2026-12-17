@@ -8,6 +8,8 @@ import (
 
 	agentv1 "github.com/finn-freitag/tb-proto/gen/agent/v1"
 	"github.com/google/uuid"
+
+	"github.com/finn-freitag/tossbox/internal/api"
 	"google.golang.org/grpc/codes"
 
 	"github.com/finn-freitag/tossbox/internal/store"
@@ -222,5 +224,47 @@ func TestMoveRefusedWhileExportRuns(t *testing.T) {
 	}
 	if c := e.do("POST", "/api/devices/"+dev.ID+"/move", map[string]any{}, nil); c != 409 {
 		t.Fatalf("move during export: %d", c)
+	}
+}
+
+// An event stream ends when its session is revoked or its user demoted.
+func TestSSEEndsWhenSessionOrRoleChanges(t *testing.T) {
+	old := api.SSEKeepalive
+	api.SSEKeepalive = 100 * time.Millisecond
+	t.Cleanup(func() { api.SSEKeepalive = old })
+	e := setup(t)
+	if code := e.do("POST", "/api/auth/login", map[string]string{"username": "admin", "password": "adminpass"}, nil); code != 200 {
+		t.Fatal("login")
+	}
+	closed := func(s *sseStream) bool {
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case _, ok := <-s.lines:
+				if !ok {
+					return true
+				}
+			case <-deadline:
+				return false
+			}
+		}
+	}
+	// Logout.
+	u := e.newUser("ssewatcher", nil, nil)
+	s := u.sse(t)
+	if c := u.do("POST", "/api/auth/logout", nil, nil); c != 204 && c != 200 {
+		t.Fatalf("logout: %d", c)
+	}
+	if !closed(s) {
+		t.Fatal("stream still open after logout")
+	}
+	// Demotion of an admin.
+	a := e.newUser("sseadmin", nil, map[string]any{"role": "admin"})
+	s = a.sse(t)
+	if c := e.do("PATCH", "/api/users/"+a.id, map[string]any{"role": "user"}, nil); c != 200 {
+		t.Fatalf("demote: %d", c)
+	}
+	if !closed(s) {
+		t.Fatal("stream still open after demotion")
 	}
 }
