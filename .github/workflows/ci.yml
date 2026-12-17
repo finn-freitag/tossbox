@@ -56,4 +56,4 @@ jobs:
             GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o /dev/null ./cmd/tb
           done
       - name: Test the GitHub Action helpers
-        run: node --test action/
+        run: node --test action/*.test.js
