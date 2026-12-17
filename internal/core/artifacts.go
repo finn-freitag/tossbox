@@ -430,14 +430,17 @@ func (s *Service) OpenDownload(ctx context.Context, nodeID string, req *agentv1.
 	if _, err := uuid.Parse(id); err != nil {
 		return nil, nil, status.Error(codes.InvalidArgument, "invalid artifact_id")
 	}
+	// The token comes first: an unknown artifact and a bad token answer the
+	// same (UNAUTHENTICATED), so ids can't be probed. Tokens of deleted
+	// artifacts are revoked, so NOT_FOUND is only seen with a valid token.
+	if _, err := s.checkToken(ctx, nodeID, id, req.GetToken(), DirDownload); err != nil {
+		return nil, nil, err
+	}
 	a, err := s.store.GetArtifact(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil, status.Error(codes.NotFound, "artifact not found")
 	} else if err != nil {
 		return nil, nil, status.Error(codes.Unavailable, "artifact lookup failed")
-	}
-	if _, err := s.checkToken(ctx, nodeID, id, req.GetToken(), DirDownload); err != nil {
-		return nil, nil, err
 	}
 	if a.State != store.ArtifactReady {
 		return nil, nil, status.Error(codes.FailedPrecondition, "artifact is not complete")
