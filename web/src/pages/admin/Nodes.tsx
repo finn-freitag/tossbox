@@ -7,7 +7,7 @@ import { qk, useNodes } from '../../api/hooks'
 import type { Node, NodeEnrollment } from '../../api/types'
 import { NodeDrainControls } from '../../components/NodeDrain'
 import { Badge, Confirm, CopyButton, Empty, ErrorBox, Field, Loading, Meter, Modal, useToast } from '../../components/ui'
-import { errorMessage, fmtGB, fmtMB, fmtRelative } from '../../util'
+import { backendLabel, driverLabel, errorMessage, fmtGB, fmtMB, fmtRelative } from '../../util'
 
 export function NodesPage() {
   const nodes = useNodes()
@@ -122,11 +122,11 @@ function NodeCard({ n, onToken }: { n: Node; onToken: (e: NodeEnrollment) => voi
           <div className="drivers">
             {cap.drivers.map((d) => (
               <div key={d.name} className={`driver ${d.healthy ? '' : 'unhealthy'}`} title={d.message || undefined}>
-                <strong>{d.name}</strong>
+                <strong>{driverLabel(d.name)}</strong>
                 <Badge tone={d.healthy ? 'ok' : 'error'}>{d.healthy ? 'healthy' : 'error'}</Badge>
                 <span className="muted small">
                   {d.families.join(', ')}
-                  {d.backends.length > 0 && ` · ${d.backends.join(', ')}`}
+                  {d.backends.length > 0 && ` · ${d.backends.map(backendLabel).join(', ')}`}
                   {d.fixed_slots > 0 && ` · ${d.fixed_slots} slots`}
                   {d.gpu_mode && ` · GPU: ${d.gpu_mode}${d.gpu_slots && d.gpu_slots > 0 ? ` (${d.gpu_slots} slots)` : ' (shared)'}`}
                   {d.network_policies?.includes('offline') && ' · offline policy'}
@@ -305,7 +305,8 @@ services:
       - tb-agent-data:/var/lib/tb-agent
       - /var/run/libvirt:/var/run/libvirt
       # docker-qemu / android: - /var/run/docker.sock:/var/run/docker.sock
-      # lxc:                   - /var/lib/incus/unix.socket:/var/lib/incus/unix.socket
+      # lxc / incus-vm:        - /var/lib/incus/unix.socket:/var/lib/incus/unix.socket
+      # proxmox / hyperv: remote API (no mount); hyperv needs the agent on the Windows host
 
 volumes:
   tb-agent-data:

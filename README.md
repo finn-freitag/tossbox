@@ -7,7 +7,7 @@ Tossbox is built like a game-server panel:
 | Component | Repo | Role |
 |---|---|---|
 | **Dashboard** | this repo | Web UI, REST API, scheduler, gateway (Docker) |
-| **Node agent** | [tb-agent](https://github.com/finn-freitag/tb-agent) | Runs on each host and creates devices via drivers (libvirt, docker-qemu, lxc, android, orchard, usb-phone) |
+| **Node agent** | [tb-agent](https://github.com/finn-freitag/tb-agent) | Runs on each host and creates devices via drivers (libvirt, docker-qemu, lxc, incus-vm, proxmox, hyperv, microvm, android, orchard, usb-phone) |
 | **Templates** | [tb-templates](https://github.com/finn-freitag/tb-templates) | OS templates ("eggs") and golden image builds |
 | **Protocol** | [tb-proto](https://github.com/finn-freitag/tb-proto) | gRPC contract between dashboard and agents |
 
@@ -170,7 +170,9 @@ Runtime settings such as overcommit, default services, password length, default 
 - Passwords are generated per device (≥ 20 characters, letters, digits and `-_.`), shown only to the owner and admins, and stored encrypted.
 - Behind a reverse proxy, set `TOSSBOX_TRUSTED_PROXIES`. Otherwise every request seems to come from the proxy: failed logins from anyone then lock out everyone for 10 minutes, and HTTP allowlists see the proxy's address.
 - adb on redroid gives a root shell in a privileged container. Android devices therefore require adb authentication: users add their `~/.android/adbkey.pub` under **Profile → ADB keys**, and only those keys can connect to devices they create afterwards. Public ADB exposure is still off by default (**Settings → Allow public ADB**); prefer Tailscale exposure or an allowlist.
-- Templates with `local:` images (e.g. Windows golden images for libvirt) are only scheduled on nodes that report the image; GPU requests only go to drivers whose GPU the guest family can use.
+- Templates with `local:` images (e.g. Windows golden images: `*.qcow2` for libvirt and Proxmox, `*.vhdx` for Hyper-V; the file name is per driver) are only scheduled on nodes that report that image;
+- Placement only requires the services a device actually gets: without an explicit service list a device gets the default services its driver offers (no VNC on Incus VMs, Proxmox and Hyper-V), an explicitly requested service the driver lacks is rejected. Drivers that report themselves unhealthy (the node page shows their message) are skipped, as are backends a node doesn't offer: the Android emulator's arm64 variants run on macOS nodes only. Network policy `offline`, backups, off-node backups, saving as template, resize and password reset are offered per driver as the agent reports them (e.g. no password reset on Hyper-V, Proxmox backups only with a backup storage). Personal templates and off-node backups are bound to driver, backend and architecture; a Hyper-V VHDX artifact only runs on Hyper-V nodes.
+ GPU requests only go to drivers whose GPU the guest family can use.
 - Devices can be created with the `offline` network policy (no outbound traffic at all, still reachable through their services), and can share the node's GPU. See the tb-agent README.
 - Node agents only accept device port connections from the dashboard and private networks by default (`allowed_sources` in node.yaml), so the gateway's allowlists and rate limits can't be bypassed from the internet.
 - VNC is off by default. Classic VNC auth only uses 8 password characters and isn't encrypted, so prefer Guacamole, an SSH tunnel or Tailscale exposure.

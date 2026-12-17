@@ -9,7 +9,7 @@ import { DeviceActions, Expiry, PasswordReset, PowerSwitch, ServiceRows } from '
 import { ExtendButtons } from '../components/Extend'
 import { ShareButton, SharedBadge } from '../components/Sharing'
 import { ErrorBox, Field, Loading, Modal, OsIcon, StateBadge, useToast } from '../components/ui'
-import { can, errorMessage, fmtDate, fmtMB } from '../util'
+import { can, driverLabel, errorMessage, fmtDate, fmtMB } from '../util'
 
 export function DeviceDetailPage() {
   const { id = '' } = useParams()
@@ -56,7 +56,7 @@ export function DeviceDetailPage() {
             <dt>Template</dt>
             <dd>{d.template.name}</dd>
             <dt>Driver</dt>
-            <dd>{d.driver}</dd>
+            <dd>{driverLabel(d.driver)}</dd>
             <dt>Node</dt>
             <dd>{d.node?.name ?? 'unscheduled'}</dd>
             <dt>Owner</dt>

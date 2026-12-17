@@ -8,7 +8,7 @@ import { qk, upsertDevice, useCreateOptions, useInfo } from '../api/hooks'
 import type { CreateOptionNode, CreateOptions, Exposure, Family, LicenseMode, NetworkPolicy, Resources, ServiceName, Template } from '../api/types'
 import { ALL_SERVICES } from '../api/types'
 import { ErrorBox, Field, Loading, OsIcon, useToast } from '../components/ui'
-import { errorMessage, familyLabel, fmtMB, slug } from '../util'
+import { driverLabel, errorMessage, familyLabel, fmtMB, slug } from '../util'
 
 /**
  * Services each driver can expose. The create-options API only reports driver
@@ -19,6 +19,10 @@ const DRIVER_SERVICES: Record<string, ServiceName[]> = {
   libvirt: ['ssh', 'rdp', 'vnc', 'http', 'https'],
   'docker-qemu': ['ssh', 'rdp', 'vnc', 'http', 'https'],
   lxc: ['ssh', 'http', 'https'],
+  'incus-vm': ['ssh', 'rdp', 'http', 'https'],
+  proxmox: ['ssh', 'rdp', 'http', 'https'],
+  hyperv: ['ssh', 'rdp', 'http', 'https'],
+  microvm: ['ssh', 'http', 'https'],
   android: ['adb', 'vnc'],
   orchard: ['ssh', 'vnc', 'http', 'https'],
   'usb-phone': ['adb', 'vnc'],
@@ -273,7 +277,7 @@ function CreateForm({ opts }: { opts: CreateOptions }) {
                       <option value="">Auto</option>
                       {tpl.available_drivers.map((d) => (
                         <option key={d} value={d}>
-                          {d}
+                          {driverLabel(d)}
                         </option>
                       ))}
                     </select>

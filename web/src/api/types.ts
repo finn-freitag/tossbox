@@ -428,7 +428,7 @@ export interface ReloadResult {
 
 export const ALL_SERVICES: ServiceName[] = ['ssh', 'rdp', 'vnc', 'adb', 'http', 'https']
 export const ALL_EXPOSURES: Exposure[] = ['public', 'tailscale', 'none']
-export const ALL_DRIVERS = ['libvirt', 'docker-qemu', 'lxc', 'android', 'orchard', 'usb-phone']
+export const ALL_DRIVERS = ['libvirt', 'docker-qemu', 'lxc', 'incus-vm', 'proxmox', 'hyperv', 'microvm', 'android', 'orchard', 'usb-phone']
 
 export const emptyQuota = (): Quota => ({
   max_machines: 0,

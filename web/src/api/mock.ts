@@ -108,6 +108,7 @@ const nodes: Node[] = [
       drivers: [
         { name: 'libvirt', families: ['linux', 'windows'], services: ['ssh', 'rdp', 'vnc', 'http', 'https'], backends: [], fixed_slots: 0, healthy: true, message: '', physical_devices: [] },
         { name: 'lxc', families: ['linux'], services: ['ssh', 'http', 'https'], backends: [], fixed_slots: 0, healthy: true, message: '', physical_devices: [] },
+        { name: 'incus-vm', families: ['linux', 'bsd'], services: ['ssh', 'rdp', 'http', 'https'], backends: [], fixed_slots: 0, healthy: true, message: '', physical_devices: [] },
         { name: 'android', families: ['android'], services: ['adb', 'vnc'], backends: ['redroid'], fixed_slots: 0, healthy: false, message: 'docker socket not found', physical_devices: [] },
       ],
       license_pools: [{ name: 'win-retail-pro', type: 'retail', total: 3, in_use: 1 }],

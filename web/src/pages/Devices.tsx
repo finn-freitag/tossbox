@@ -8,6 +8,7 @@ import { Empty, ErrorBox, Loading, OsIcon, StateBadge } from '../components/ui'
 import { ExtendButtons } from '../components/Extend'
 import { SharedBadge } from '../components/Sharing'
 import { Quotas } from '../components/Quotas'
+import { driverLabel } from '../util'
 
 export function DevicesPage() {
   const devices = useDevices()
@@ -100,7 +101,7 @@ function DeviceCard({ d, showOwner }: { d: Device; showOwner: boolean }) {
         {d.status_message && <span className="muted small truncate">{d.status_message}</span>}
       </div>
       <div className="device-sub muted small">
-        {d.template.name} · {d.driver} on {d.node?.name ?? 'unscheduled'}
+        {d.template.name} · {driverLabel(d.driver)} on {d.node?.name ?? 'unscheduled'}
         {showOwner && <> · owner {d.owner.username}</>}
       </div>
       <ServiceRows device={d} />

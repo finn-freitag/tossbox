@@ -83,6 +83,32 @@ export const familyLabel: Record<string, string> = {
   browser: 'Browsers',
 }
 
+/** Display names of the node agent's drivers (unknown drivers show their name). */
+const driverNames: Record<string, string> = {
+  libvirt: 'libvirt (KVM)',
+  'docker-qemu': 'Docker + QEMU',
+  lxc: 'Incus container',
+  'incus-vm': 'Incus VM',
+  proxmox: 'Proxmox VE',
+  hyperv: 'Hyper-V',
+  microvm: 'microVM',
+  android: 'Android',
+  orchard: 'Orchard (macOS VM)',
+  'usb-phone': 'USB phone',
+}
+export const driverLabel = (driver: string): string => driverNames[driver] ?? driver
+
+/** Display names of driver backends. */
+const backendNames: Record<string, string> = {
+  redroid: 'redroid',
+  cuttlefish: 'Cuttlefish',
+  emulator: 'Android Emulator',
+  firecracker: 'Firecracker',
+  'cloud-hypervisor': 'Cloud Hypervisor',
+  'virtual-machine': 'virtual machine',
+}
+export const backendLabel = (backend: string): string => backendNames[backend] ?? backend
+
 export const serviceLabel: Record<string, string> = {
   ssh: 'SSH',
   rdp: 'RDP',

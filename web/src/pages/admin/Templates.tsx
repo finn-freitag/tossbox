@@ -5,7 +5,7 @@ import { api } from '../../api/client'
 import { qk, useTemplates } from '../../api/hooks'
 import type { ReloadResult } from '../../api/types'
 import { Badge, Empty, ErrorBox, Loading, OsIcon, useToast } from '../../components/ui'
-import { errorMessage, fmtMB } from '../../util'
+import { driverLabel, errorMessage, fmtMB } from '../../util'
 
 export function TemplatesPage() {
   const templates = useTemplates()
@@ -89,7 +89,7 @@ export function TemplatesPage() {
                   <td className="small">
                     {t.compatible_drivers.map((d) => (
                       <Badge key={d} tone={t.available_drivers.includes(d) ? 'ok' : 'neutral'}>
-                        {d}
+                        {driverLabel(d)}
                       </Badge>
                     ))}
                   </td>
