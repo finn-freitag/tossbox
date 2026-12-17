@@ -438,7 +438,7 @@ func (s *Service) RestoreBackupAsDevice(ctx context.Context, p Principal, id str
 	}
 	backend := info.GetBackend()
 	if backend == "" {
-		backend = src.Params["backend"]
+		backend = deviceBackend(src.Params, src.TemplateSpec)
 	}
 	cr := CreateDeviceRequest{
 		Name: req.Name, TemplateID: ts.ID, Driver: a.Driver, NodeID: req.NodeID, Resources: req.Resources,

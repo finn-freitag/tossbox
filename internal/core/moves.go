@@ -141,7 +141,7 @@ func (s *Service) pickMoveTarget(ctx context.Context, d *store.Device, src model
 	}
 	req := scheduler.Request{
 		Family: d.TemplateFamily, Drivers: []string{d.Driver}, NodeID: target, Res: d.Res, Services: svcs,
-		NetworkPolicy: d.NetworkPolicy, GPU: d.GPU, Backend: d.Params["backend"], NeedBackupArtifacts: true,
+		NetworkPolicy: d.NetworkPolicy, GPU: d.GPU, Backend: deviceBackend(d.Params, d.TemplateSpec), NeedBackupArtifacts: true,
 		ExcludeNodes: []string{d.NodeID},
 	}
 	if src.Arch != "" {

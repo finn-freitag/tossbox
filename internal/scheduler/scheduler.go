@@ -32,6 +32,12 @@ type DriverCaps struct {
 	ImageCapture bool
 }
 
+// OffersBackend reports whether the driver can run backend ("" = any, and
+// drivers that report no backends have no choice to make).
+func (c DriverCaps) OffersBackend(backend string) bool {
+	return backend == "" || len(c.Backends) == 0 || slices.Contains(c.Backends, backend)
+}
+
 // DeviceLoad is a device already placed on a node.
 type DeviceLoad struct {
 	Driver      string
@@ -54,6 +60,7 @@ type Node struct {
 	Name          string
 	Online        bool
 	Arch          string
+	OS            string // host OS as reported by the agent (linux, darwin, windows); "" = unknown
 	HostCores     int
 	HostRAMMB     int64
 	HostStorageGB int64
@@ -190,12 +197,21 @@ func (n *Node) FreePool(pool string, s model.Settings) int {
 
 // Request describes a device to place.
 type Request struct {
-	Family      string
-	Arch        []string // template archs; empty = any
-	Drivers     []string // candidate drivers (template drivers ∩ allowed), or the one requested
-	NodeID      string   // pinned node, optional
-	Res         model.Resources
-	Services    []string
+	Family  string
+	Arch    []string // template archs; empty = any
+	Drivers []string // candidate drivers (template drivers ∩ allowed), or the one requested
+	NodeID  string   // pinned node, optional
+	Res     model.Resources
+	// Services the device must get: every one must be offered by the driver.
+	Services []string
+	// WantServices are services chosen by default (the user named none):
+	// the device gets those the driver offers, and it must get at least one
+	// (or, if none is wanted, one of the template's remote-access services).
+	// Services of the template the driver can't serve (e.g. vnc on Hyper-V)
+	// therefore never prevent a placement.
+	WantServices []string
+	// Supported are the template's services (for the fallback of WantServices).
+	Supported   []string
 	LicensePool string
 	// NetworkPolicy "" means internet.
 	NetworkPolicy string
@@ -205,6 +221,9 @@ type Request struct {
 	Images map[string]string
 	// Backend: the driver must offer this backend (e.g. android redroid).
 	Backend string
+	// ArchBackends overrides Backend on nodes of an architecture that has an
+	// arch variant (the variant's params may select another backend).
+	ArchBackends map[string]string
 	// NeedBackupArtifacts / NeedImageCapture: required driver features
 	// (device restored from an artifact / created from an artifact image).
 	NeedBackupArtifacts bool
@@ -283,6 +302,9 @@ func Pick(nodes []Node, req Request, s model.Settings) (Placement, error) {
 		}
 		nreq := req
 		nreq.Images = images
+		if b, ok := req.ArchBackends[n.Arch]; ok && variant {
+			nreq.Backend = b
+		}
 		for _, drv := range req.Drivers {
 			caps, ok := n.Drivers[drv]
 			if !ok {
@@ -334,6 +356,9 @@ func Fit(n Node, drv string, req Request, s model.Settings) string {
 		return fmt.Sprintf("template has no %s image for this driver", n.Arch)
 	}
 	req.Images = images
+	if b, ok := req.ArchBackends[n.Arch]; ok && variant {
+		req.Backend = b
+	}
 	return fits(&n, drv, caps, req, s)
 }
 
@@ -353,8 +378,17 @@ func fits(n *Node, drv string, caps DriverCaps, req Request, s model.Settings) s
 	if req.NeedImageCapture && !caps.ImageCapture {
 		return "driver can't use captured template images (needs a newer tb-agent)"
 	}
-	if req.Backend != "" && len(caps.Backends) > 0 && !slices.Contains(caps.Backends, req.Backend) {
+	if !caps.OffersBackend(req.Backend) {
 		return fmt.Sprintf("backend %s not available (available: %s)", req.Backend, strings.Join(caps.Backends, ", "))
+	}
+	if req.Backend == "emulator" && n.Arch == "arm64" && n.OS != "" && n.OS != "darwin" {
+		// Google ships no arm64 emulator for Linux; the arm64 variants are
+		// for Apple silicon nodes (the agent reports the backend unhealthy
+		// elsewhere, this keeps the dashboard from relying on that).
+		return "the android emulator on arm64 needs a macOS node"
+	}
+	if len(req.Services) == 0 && len(req.WantServices) > 0 && len(EffectiveServices(caps, req.WantServices, req.Supported)) == 0 {
+		return fmt.Sprintf("none of the services %s is supported (supported: %s)", strings.Join(req.WantServices, ", "), listOrNone(caps.Services))
 	}
 	for _, svc := range req.Services {
 		if !model.Allows(caps.Services, svc) || len(caps.Services) == 0 {
@@ -414,6 +448,36 @@ func fits(n *Node, drv string, caps DriverCaps, req Request, s model.Settings) s
 		return fmt.Sprintf("not enough storage: %d GB requested, %d GB free of %d GB", req.Res.StorageGB, max(free.StorageGB, 0), c.StorageGB)
 	}
 	return ""
+}
+
+// EffectiveServices are the services a device with default services gets on
+// a driver: the wanted ones the driver offers; if none, the template's
+// remote-access services (ssh, rdp, vnc), then adb, the driver offers. A
+// driver that reports no services (old agent) keeps the wanted list.
+func EffectiveServices(caps DriverCaps, want, supported []string) []string {
+	if len(caps.Services) == 0 {
+		return want
+	}
+	var out []string
+	for _, svc := range want {
+		if model.Allows(caps.Services, svc) {
+			out = append(out, svc)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	for _, group := range [][]string{{"ssh", "rdp", "vnc"}, {"adb"}} {
+		for _, svc := range group {
+			if slices.Contains(supported, svc) && model.Allows(caps.Services, svc) {
+				out = append(out, svc)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return nil
 }
 
 func listOrNone(l []string) string {

@@ -449,7 +449,7 @@ func snapshot(n *store.Node, devs []scheduler.DeviceLoad, online bool) scheduler
 	c := parseCaps(n.Capabilities)
 	u := parseUsage(n.Usage)
 	sn := scheduler.Node{
-		ID: n.ID, Name: n.Name, Online: online && n.Enrolled, Arch: c.Arch,
+		ID: n.ID, Name: n.Name, Online: online && n.Enrolled, Arch: c.Arch, OS: c.OS,
 		HostCores: c.HostCores, HostRAMMB: c.HostRAMMB, HostStorageGB: c.HostStorageGB,
 		Limits:        scheduler.Limits{RAMMB: c.Limits.RAMMB, CPUPercent: c.Limits.CPUPercent, StorageGB: c.Limits.StorageGB},
 		Drivers:       map[string]scheduler.DriverCaps{},

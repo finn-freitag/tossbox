@@ -123,3 +123,43 @@ func TestConnectHost(t *testing.T) {
 		t.Errorf("none without node: %s", got)
 	}
 }
+
+// Android template with an emulator arm64 variant: the backend of the node's
+// architecture decides which nodes offer the driver.
+func TestAvailableDriversBackendByArch(t *testing.T) {
+	tpl := &catalog.Template{
+		ID: "android-emulator", Family: "android", Arch: []string{"x86_64"},
+		Images: map[string]catalog.Image{"android": {URL: "sdk:system-images;android-35;google_apis_playstore;x86_64", Format: "dir"}},
+		Params: map[string]string{"android.backend": "emulator"},
+		ArchVariants: map[string]catalog.ArchVariant{"arm64": {
+			Images: map[string]catalog.Image{"android": {URL: "sdk:system-images;android-35;google_apis_playstore;arm64-v8a", Format: "dir"}},
+		}},
+	}
+	drv := func(backends ...string) map[string]scheduler.DriverCaps {
+		return map[string]scheduler.DriverCaps{"android": {Healthy: true, Backends: backends}}
+	}
+	linuxArm := scheduler.Node{Online: true, Arch: "arm64", OS: "linux", Drivers: drv("redroid")}
+	if got := availableDrivers(tpl, []scheduler.Node{linuxArm}); len(got) != 0 {
+		t.Fatalf("redroid-only arm64 node: %v", got)
+	}
+	mac := scheduler.Node{Online: true, Arch: "arm64", OS: "darwin", Drivers: drv("emulator")}
+	if got := availableDrivers(tpl, []scheduler.Node{mac}); !got["android"] {
+		t.Fatalf("mac: %v", got)
+	}
+	if TemplateBackend(tpl.Params) != "emulator" {
+		t.Fatal("template backend")
+	}
+}
+
+func TestDeviceBackend(t *testing.T) {
+	spec := json.RawMessage(`{"params":{"android.backend":"redroid"}}`)
+	if got := deviceBackend(nil, spec); got != "redroid" {
+		t.Fatalf("template backend: %q", got)
+	}
+	if got := deviceBackend(map[string]string{"backend": "emulator"}, spec); got != "emulator" {
+		t.Fatalf("device param wins: %q", got)
+	}
+	if got := deviceBackend(nil, nil); got != "" {
+		t.Fatalf("none: %q", got)
+	}
+}

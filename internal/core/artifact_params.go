@@ -2,6 +2,8 @@ package core
 
 import (
 	"maps"
+	"strconv"
+	"strings"
 
 	agentv1 "github.com/finn-freitag/tb-proto/gen/agent/v1"
 )
@@ -11,7 +13,8 @@ import (
 // created from a personal template or restored from an off-node backup
 // boots like its source: the libvirt agent reports firmware=bios|uefi|
 // uefi-secureboot, tpm=2.0, machine, disk_bus, net_model and video, while
-// templates use firmware: efi, secure_boot and tpm ("true"/"false").
+// templates use firmware: efi, secure_boot and tpm ("true"/"false"); Hyper-V reports
+// generation, secure_boot and tpm, which become hyperv.secure_boot and tpm.
 // Without reported metadata (other drivers, older agents) params are kept.
 func artifactTemplateParams(params map[string]string, info *agentv1.ArtifactInfo) map[string]string {
 	ap := info.GetParams()
@@ -40,6 +43,18 @@ func artifactTemplateParams(params map[string]string, info *agentv1.ArtifactInfo
 		} else {
 			out["tpm"] = "false"
 		}
+	} else if ap["generation"] != "" {
+		// Hyper-V reports the Secure Boot template name (or "off") and
+		// the vTPM; its agent takes hyperv.secure_boot as on/off. The
+		// generic firmware params are for libvirt-style guests.
+		if sb := ap["secure_boot"]; sb != "" {
+			if strings.EqualFold(sb, "off") {
+				out["hyperv.secure_boot"] = "off"
+			} else {
+				out["hyperv.secure_boot"] = "on"
+			}
+		}
+		out["tpm"] = strconv.FormatBool(ap["tpm"] != "")
 	} else if ap["tpm"] != "" {
 		out["tpm"] = "true"
 	}

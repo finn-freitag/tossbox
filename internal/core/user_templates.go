@@ -157,7 +157,7 @@ func (s *Service) SaveAsTemplate(ctx context.Context, p Principal, id string, re
 
 	t := &store.UserTemplate{
 		ID: uuid.NewString(), OwnerID: p.User.ID, Name: req.Name, Description: strings.TrimSpace(req.Description),
-		BasedOnTemplateID: basedOn, BasedOnVersion: basedVer, Driver: d.Driver, Arch: caps.Arch, Backend: d.Params["backend"],
+		BasedOnTemplateID: basedOn, BasedOnVersion: basedVer, Driver: d.Driver, Arch: caps.Arch, Backend: deviceBackend(d.Params, d.TemplateSpec),
 		Family: d.TemplateFamily, Generalized: req.Generalize, MinStorageGB: d.Res.StorageGB, Template: raw,
 		SourceDeviceID: d.ID, CaptureID: uuid.NewString(), CaptureBackupID: req.BackupID,
 	}
@@ -337,7 +337,7 @@ func (s *Service) userTemplateViews(ctx context.Context, p Principal, st model.S
 		avail := []string{}
 		for _, n := range nodes {
 			c, ok := n.Drivers[t.Driver]
-			if n.Online && !n.Draining && ok && c.Healthy && c.ImageCapture && (t.Arch == "" || n.Arch == "" || n.Arch == t.Arch) {
+			if n.Online && !n.Draining && ok && c.Healthy && c.ImageCapture && c.OffersBackend(t.Backend) && (t.Arch == "" || n.Arch == "" || n.Arch == t.Arch) {
 				avail = []string{t.Driver}
 				break
 			}

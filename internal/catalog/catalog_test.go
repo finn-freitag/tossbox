@@ -113,3 +113,30 @@ func TestLocalImage(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// New image schemes and formats (sdk:, incus:<remote>:<alias>, vhdx, dir) are
+// opaque to the dashboard: the loader keeps them, and only local: images
+// need a file on the node (per driver, e.g. qcow2 for proxmox, vhdx for hyperv).
+func TestNewImageSchemesAndFormats(t *testing.T) {
+	tpls, err := parseCatalog([]byte(`{"schema":1,"templates":[{"id":"x","family":"bsd","images":{
+"incus-vm":{"url":"incus:images:freebsd/14.2","format":"squashfs"},
+"hyperv":{"url":"local:windows-11-pro.vhdx","format":"vhdx"},
+"proxmox":{"url":"local:windows-11-pro.qcow2","format":"qcow2"},
+"android":{"url":"sdk:system-images;android-35;google_apis_playstore;x86_64","format":"dir"}},
+"params":{"hyperv.secure_boot":"off","cpu_mode":"host","android.backend":"emulator"}}]}`))
+	if err != nil || len(tpls) != 1 {
+		t.Fatal(err)
+	}
+	tp := tpls[0]
+	if err := tp.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if got := tp.Drivers(); len(got) != 4 {
+		t.Fatalf("drivers %v", got)
+	}
+	for drv, want := range map[string]string{"hyperv": "windows-11-pro.vhdx", "proxmox": "windows-11-pro.qcow2", "incus-vm": "", "android": ""} {
+		if got := LocalImage(drv, tp.Images[drv], tp.Params); got != want {
+			t.Errorf("%s: local image %q, want %q", drv, got, want)
+		}
+	}
+}

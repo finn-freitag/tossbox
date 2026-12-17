@@ -49,7 +49,7 @@ func availableDrivers(t *catalog.Template, nodes []scheduler.Node) map[string]bo
 		}
 		for name, d := range n.Drivers {
 			img, ok := images[name]
-			if !ok || !d.Healthy {
+			if !ok || !d.Healthy || !d.OffersBackend(TemplateBackend(params)) {
 				continue
 			}
 			if local := catalog.LocalImage(name, img, params); local != "" && !slices.Contains(n.LocalImages, local) {

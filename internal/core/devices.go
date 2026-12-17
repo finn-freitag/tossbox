@@ -200,9 +200,13 @@ func (s *Service) createDevice(ctx context.Context, p Principal, req CreateDevic
 		return nil, model.Errf(model.CodeValidation, "cpu_cap_percent must be between 0 and 100, got %d", resources.CPUCapPercent)
 	}
 
-	var services []string
+	// Without an explicit list the device gets the default services the
+	// chosen driver offers (wantServices, narrowed after scheduling): a
+	// service the template supports but the driver lacks (vnc on Incus VMs,
+	// Proxmox, Hyper-V) must not block or distort the placement.
+	var services, wantServices []string
 	if req.Services == nil {
-		services = DefaultServicesFor(tpl, st)
+		wantServices = DefaultServicesFor(tpl, st)
 	} else {
 		for _, svc := range *req.Services {
 			if !model.IsService(svc) {
@@ -229,11 +233,17 @@ func (s *Service) createDevice(ctx context.Context, p Principal, req CreateDevic
 	if req.Exposure == model.ExposureTailscale && s.cfg.GatewayTailscaleAddress == "" {
 		return nil, model.Errf(model.CodeValidation, "tailscale exposure is not configured on this dashboard (TOSSBOX_GATEWAY_TAILSCALE_ADDRESS)")
 	}
-	if req.Exposure == model.ExposurePublic && slices.Contains(services, "vnc") && !st.PublicVNCAllowed {
-		return nil, model.Errf(model.CodeForbidden, "public VNC is disabled by the administrator; use tailscale exposure or Guacamole")
+	checkPublic := func(services []string) error {
+		if req.Exposure == model.ExposurePublic && slices.Contains(services, "vnc") && !st.PublicVNCAllowed {
+			return model.Errf(model.CodeForbidden, "public VNC is disabled by the administrator; use tailscale exposure or Guacamole")
+		}
+		if req.Exposure == model.ExposurePublic && slices.Contains(services, "adb") && !st.PublicADBAllowed {
+			return model.Errf(model.CodeForbidden, "public ADB is disabled by the administrator (adb has no authentication); use tailscale or none exposure")
+		}
+		return nil
 	}
-	if req.Exposure == model.ExposurePublic && slices.Contains(services, "adb") && !st.PublicADBAllowed {
-		return nil, model.Errf(model.CodeForbidden, "public ADB is disabled by the administrator (adb has no authentication); use tailscale or none exposure")
+	if err := checkPublic(services); err != nil {
+		return nil, err
 	}
 	allowlist, err := normalizeAllowlist(req.Allowlist)
 	if err != nil {
@@ -327,7 +337,7 @@ func (s *Service) createDevice(ctx context.Context, p Principal, req CreateDevic
 	}
 	sreq := scheduler.Request{
 		Family: tpl.Family, Arch: tpl.Arch, Drivers: drivers, NodeID: req.NodeID,
-		Res: resources, Services: services, LicensePool: licensePool,
+		Res: resources, Services: services, WantServices: wantServices, Supported: tpl.SupportedServices, LicensePool: licensePool,
 		NetworkPolicy: req.NetworkPolicy, GPU: wantGPU, Images: map[string]string{},
 		Backend: origin.Backend, NeedBackupArtifacts: origin.NeedBackupArtifacts, NeedImageCapture: origin.NeedImageCapture,
 	}
@@ -335,12 +345,17 @@ func (s *Service) createDevice(ctx context.Context, p Principal, req CreateDevic
 		// Restored devices don't use the template image. Personal templates
 		// have no arch variants: their image is of one driver and arch.
 		sreq.Images = schedImages(tpl.Images, tpl.Params)
+		if sreq.Backend == "" {
+			sreq.Backend = TemplateBackend(tpl.Params)
+		}
 		for arch := range tpl.ArchVariants {
 			imgs, params, _ := tpl.ForArch(arch)
 			if sreq.ArchImages == nil {
 				sreq.ArchImages = map[string]map[string]string{}
+				sreq.ArchBackends = map[string]string{}
 			}
 			sreq.ArchImages[arch] = schedImages(imgs, params)
+			sreq.ArchBackends[arch] = TemplateBackend(params)
 		}
 	}
 	place, err := scheduler.Pick(snaps, sreq, st)
@@ -351,6 +366,20 @@ func (s *Service) createDevice(ctx context.Context, p Principal, req CreateDevic
 	}
 	if err != nil {
 		return nil, err
+	}
+	if req.Services == nil {
+		for _, sn := range snaps {
+			if sn.ID == place.NodeID {
+				services = scheduler.EffectiveServices(sn.Drivers[place.Driver], wantServices, tpl.SupportedServices)
+				break
+			}
+		}
+		if len(services) == 0 {
+			return nil, model.Errf(model.CodeValidation, "template %s offers no service that driver %s supports", tpl.ID, place.Driver)
+		}
+		if err := checkPublic(services); err != nil {
+			return nil, err
+		}
 	}
 	if wantGPU {
 		if err := scheduler.CheckQuota(u.Quota, usage, scheduler.QuotaRequest{GPU: true, TTLHours: req.TTLHours}); err != nil {
@@ -455,6 +484,26 @@ func (s *Service) createDevice(ctx context.Context, p Principal, req CreateDevic
 	s.store.Audit(ctx, u.ID, "device.create", d.ID, map[string]any{"hostname": d.Hostname, "template": tpl.ID, "node": place.NodeID, "driver": place.Driver})
 	s.log.Info("device created", "device", d.ID, "hostname", host, "node", place.NodeID, "driver", place.Driver)
 	return s.publishDevice(ctx, d), nil
+}
+
+// TemplateBackend is the driver backend a template asks for in its params
+// ("" = the driver's default): the android backend (redroid, cuttlefish,
+// emulator).
+func TemplateBackend(params map[string]string) string {
+	return params["android.backend"]
+}
+
+// deviceBackend is the backend a device runs with: its own "backend"
+// param, else the one its template asked for.
+func deviceBackend(params map[string]string, spec json.RawMessage) string {
+	if b := params["backend"]; b != "" {
+		return b
+	}
+	var ts templateSnapshot
+	if json.Unmarshal(spec, &ts) == nil {
+		return TemplateBackend(ts.Params)
+	}
+	return ""
 }
 
 // schedImages maps each driver to the image reference the scheduler checks:

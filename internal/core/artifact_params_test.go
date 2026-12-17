@@ -60,3 +60,17 @@ func TestUserTemplateBootParams(t *testing.T) {
 		t.Fatalf("params: %v", p)
 	}
 }
+
+func TestArtifactTemplateParamsHyperV(t *testing.T) {
+	got := artifactTemplateParams(map[string]string{"x": "y"}, &agentv1.ArtifactInfo{Params: map[string]string{
+		"generation": "2", "secure_boot": "MicrosoftWindows", "tpm": "2.0", "family": "windows"}})
+	want := map[string]string{"x": "y", "hyperv.secure_boot": "on", "tpm": "true"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
+	}
+	got = artifactTemplateParams(nil, &agentv1.ArtifactInfo{Params: map[string]string{"generation": "2", "secure_boot": "off"}})
+	want = map[string]string{"hyperv.secure_boot": "off", "tpm": "false"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
+	}
+}
