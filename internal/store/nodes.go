@@ -124,10 +124,12 @@ func (s *Store) TouchNode(ctx context.Context, id string, usage json.RawMessage)
 	return err
 }
 
-// DeleteNode deletes a node without devices (ErrConflict otherwise).
+// DeleteNode deletes a node without devices and without running moves to
+// it (ErrConflict otherwise).
 func (s *Store) DeleteNode(ctx context.Context, id string) error {
 	var n int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM devices WHERE node_id=$1`, id).Scan(&n); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM devices WHERE node_id=$1) +
+		(SELECT count(*) FROM device_moves WHERE target_node_id=$1 AND state IN ('queued', 'exporting', 'restoring'))`, id).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {

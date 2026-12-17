@@ -220,7 +220,7 @@ func (s *Service) DeleteNode(ctx context.Context, p Principal, id string) error 
 	}
 	if err := s.store.DeleteNode(ctx, id); err != nil {
 		if errors.Is(err, store.ErrConflict) {
-			return model.Errf(model.CodeConflict, "node still has devices")
+			return model.Errf(model.CodeConflict, "node still has devices or devices being moved to it")
 		}
 		return err
 	}

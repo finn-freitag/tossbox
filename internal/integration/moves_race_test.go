@@ -122,3 +122,32 @@ func TestNotifyPrivateTargetsBlockedByDefault(t *testing.T) {
 		t.Fatalf("loopback webhook: %d", c)
 	}
 }
+
+// The target node of a running move can't be deleted.
+func TestDeleteNodeRefusedWhileMoveTargetsIt(t *testing.T) {
+	e := setup(t)
+	if code := e.do("POST", "/api/auth/login", map[string]string{"username": "admin", "password": "adminpass"}, nil); code != 200 {
+		t.Fatal("login")
+	}
+	agA, nodeA := v09Agent(t, e, "node-a", "10.0.0.1")
+	_, nodeB := v09Agent(t, e, "node-b", "10.0.0.2")
+	var dev struct{ ID string }
+	e.do("POST", "/api/devices", map[string]any{"name": "src", "template_id": "debian-13", "node_id": nodeA,
+		"resources": map[string]any{"vcpus": 2, "ram_mb": 2048, "storage_gb": 20}}, &dev)
+	agA.waitApply("create", func(s *agentv1.DeviceSpec) bool { return s.GetDeviceId() == dev.ID })
+	ctx := context.Background()
+	d, _ := e.store.GetDevice(ctx, dev.ID)
+	m := &store.Move{ID: uuid.NewString(), DeviceID: dev.ID, SourceNodeID: nodeA, TargetNodeID: nodeB, PrevPower: d.Power}
+	if err := e.store.InsertMove(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	if c := e.do("DELETE", "/api/nodes/"+nodeB, nil, nil); c != 409 {
+		t.Fatalf("delete move target: %d", c)
+	}
+	if err := e.store.SetMoveState(ctx, m.ID, store.MoveCancelled, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if c := e.do("DELETE", "/api/nodes/"+nodeB, nil, nil); c != 204 {
+		t.Fatalf("delete idle node: %d", c)
+	}
+}
