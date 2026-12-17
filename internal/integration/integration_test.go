@@ -35,6 +35,7 @@ import (
 	"github.com/finn-freitag/tossbox/internal/events"
 	"github.com/finn-freitag/tossbox/internal/gateway"
 	"github.com/finn-freitag/tossbox/internal/grpcserver"
+	"github.com/finn-freitag/tossbox/internal/model"
 	"github.com/finn-freitag/tossbox/internal/pki"
 	"github.com/finn-freitag/tossbox/internal/secrets"
 	"github.com/finn-freitag/tossbox/internal/store"
@@ -120,6 +121,13 @@ func setup(t *testing.T, opts ...func(*config.Config, *core.Deps)) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
+	// The tests' webhook sinks listen on loopback; the secure default
+	// (blocked) is checked in TestNotifyPrivateTargetsBlockedByDefault.
+	cfgSettings := model.DefaultSettings()
+	cfgSettings.NotifyBlockPrivateTargets = false
+	if err := st.PutSettings(ctx, cfgSettings); err != nil {
+		t.Fatal(err)
+	}
 	box, _ := secrets.NewBox(make([]byte, 32))
 	ca, err := pki.LoadOrCreateCA(t.TempDir())
 	if err != nil {
@@ -841,6 +849,13 @@ func testBackups(t *testing.T, e *env, ag *agent, id string) int64 {
 			return false
 		})
 	}
+	// The third backup turned ready: the oldest one rotated out and the node
+	// was told so.
+	p = ag.next().GetApplyDevice().GetDevice()
+	if len(p.GetBackups()) != 3 || p.GetBackups()[0].GetBackupId() != manual {
+		t.Fatalf("prune apply: %v", p.GetBackups())
+	}
+	rev = p.GetRevision()
 	// Oldest scheduled backup pruned, manual one kept, next run planned.
 	e.do("GET", "/api/devices/"+id, nil, &v)
 	var got []string

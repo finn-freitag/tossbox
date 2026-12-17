@@ -17,6 +17,7 @@ import (
 	agentv1 "github.com/finn-freitag/tb-proto/gen/agent/v1"
 	"github.com/finn-freitag/tossbox/internal/config"
 	"github.com/finn-freitag/tossbox/internal/core"
+	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -349,6 +350,13 @@ func TestArtifactsBackupsTemplatesResizeMove(t *testing.T) {
 	if _, _, err := download(agA, aid, src.GetDownloadToken(), 0); code(err) != codes.Unauthenticated {
 		t.Fatalf("download token used by another node: %v", err)
 	}
+	// No existence oracle: an unknown artifact answers like a bad token.
+	if _, _, err := download(agB, uuid.NewString(), src.GetDownloadToken(), 0); code(err) != codes.Unauthenticated {
+		t.Fatalf("download of an unknown artifact: %v", err)
+	}
+	if _, _, err := download(agB, aid, src.GetDownloadToken()+"x", 0); code(err) != codes.Unauthenticated {
+		t.Fatalf("download with a bad token: %v", err)
+	}
 	// A rejected token is replaced by a new one.
 	agB.send(&agentv1.DeviceStatus{DeviceId: restored.ID, State: agentv1.DeviceState_DEVICE_STATE_PROVISIONING, TokenRejectedArtifacts: []string{aid}})
 	time.Sleep(100 * time.Millisecond)
@@ -583,7 +591,8 @@ func TestArtifactsBackupsTemplatesResizeMove(t *testing.T) {
 	if c := e.do("DELETE", "/api/backups/"+aid, nil, nil); c != 204 {
 		t.Fatalf("delete off-node backup: %d", c)
 	}
-	if _, _, err := download(agB, aid, fresh.GetRestore().GetArtifact().GetDownloadToken(), 0); code(err) != codes.NotFound {
+	if _, _, err := download(agB, aid, fresh.GetRestore().GetArtifact().GetDownloadToken(), 0); code(err) != codes.Unauthenticated {
+		// Deleting the artifact revoked its tokens; gone looks like unknown.
 		t.Fatalf("download of a deleted artifact: %v", err)
 	}
 }

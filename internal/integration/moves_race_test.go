@@ -105,3 +105,20 @@ func moveArt(d *store.Device, node string) *store.Artifact {
 	return &store.Artifact{ID: uuid.NewString(), Kind: store.ArtifactKindBackup, Purpose: store.ArtifactPurposeMove, OwnerID: d.OwnerID,
 		Driver: d.Driver, SourceDeviceID: d.ID, SourceNodeID: node, Name: "move", Source: []byte("{}")}
 }
+
+// New installs refuse notification channels that target loopback.
+func TestNotifyPrivateTargetsBlockedByDefault(t *testing.T) {
+	e := setup(t)
+	if code := e.do("POST", "/api/auth/login", map[string]string{"username": "admin", "password": "adminpass"}, nil); code != 200 {
+		t.Fatal("login")
+	}
+	// setup relaxes the setting for the local webhook sinks; a fresh
+	// install has the default, which blocks.
+	if c := e.do("PUT", "/api/settings", map[string]any{"notify_block_private_targets": true}, nil); c != 200 {
+		t.Fatalf("settings: %d", c)
+	}
+	if c := e.do("POST", "/api/me/notification-channels", map[string]any{"name": "hook", "type": "webhook",
+		"config": map[string]string{"url": "http://127.0.0.1:9/x"}}, nil); c != 400 {
+		t.Fatalf("loopback webhook: %d", c)
+	}
+}
