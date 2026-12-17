@@ -614,12 +614,12 @@ Sends a test message (event `test`) right away → Channel, or `400` with the re
   "public_adb_allowed": false,
   "backup_export": "optional",
   "orphan_backup_retention_days": 0,
-  "notify_block_private_targets": false,
+  "notify_block_private_targets": true,
   "new_user_quota": { ...Quota }
 }
 ```
 - `backup_export`: off-node copies of backups are `optional` (users choose, off by default), `default` (on unless users turn them off) or `forced`. `orphan_backup_retention_days`: off-node backups of deleted devices are deleted that many days after the device (`0` = kept until deleted).
-- `notify_block_private_targets`: refuse webhook/ntfy deliveries to loopback and private addresses (RFC 1918, ULA, CGNAT), checked on the resolved address when connecting. Link-local addresses (cloud metadata) are always refused.
+- `notify_block_private_targets` (default `true` for new installs; an explicitly saved value of an existing install is kept): refuse webhook/ntfy deliveries to loopback and private addresses (RFC 1918, ULA, CGNAT), checked on the resolved address when connecting. Link-local addresses (cloud metadata) are always refused. Turn it off only if users must reach internal webhook/ntfy servers and all users are trusted.
 - `new_user_quota`: quota of users created on their first single sign-on login.
 ### `PUT /api/settings`
 Full or partial object → settings. `password_length` must be ≥ 20.

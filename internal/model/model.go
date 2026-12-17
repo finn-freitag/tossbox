@@ -107,20 +107,21 @@ const (
 // DefaultSettings are used until an admin changes them.
 func DefaultSettings() Settings {
 	return Settings{
-		OvercommitRAM:           false,
-		RAMOvercommitRatio:      1.0,
-		OvercommitCPU:           true,
-		CPUOvercommitRatio:      4.0,
-		StorageAccounting:       "provisioned",
-		StoppedKeepsReservation: true,
-		DefaultServices:         []string{"ssh", "rdp"},
-		PasswordLength:          24,
-		DefaultTTLHours:         0,
-		APIRequiresTTL:          true,
-		PublicVNCAllowed:        true,
-		PublicADBAllowed:        false,
-		BackupExport:            BackupExportOptional,
-		NewUserQuota:            Quota{}.Normalize(),
+		OvercommitRAM:             false,
+		RAMOvercommitRatio:        1.0,
+		OvercommitCPU:             true,
+		CPUOvercommitRatio:        4.0,
+		StorageAccounting:         "provisioned",
+		StoppedKeepsReservation:   true,
+		DefaultServices:           []string{"ssh", "rdp"},
+		PasswordLength:            24,
+		DefaultTTLHours:           0,
+		APIRequiresTTL:            true,
+		PublicVNCAllowed:          true,
+		PublicADBAllowed:          false,
+		BackupExport:              BackupExportOptional,
+		NotifyBlockPrivateTargets: true,
+		NewUserQuota:              Quota{}.Normalize(),
 	}
 }
 

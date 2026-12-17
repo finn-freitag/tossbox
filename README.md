@@ -168,6 +168,7 @@ Runtime settings such as overcommit, default services, password length, default 
 ## Security notes
 
 - Passwords are generated per device (≥ 20 characters, letters, digits and `-_.`), shown only to the owner and admins, and stored encrypted.
+- Webhook and ntfy notification channels may not target loopback or private networks by default (**Settings → Block private notification targets**, on for new installs; an already saved value is kept). Otherwise any user could probe and POST to hosts inside your network. Turn it off only when all users are trusted and need internal targets.
 - Behind a reverse proxy, set `TOSSBOX_TRUSTED_PROXIES`. Otherwise every request seems to come from the proxy: failed logins from anyone then lock out everyone for 10 minutes, and HTTP allowlists see the proxy's address.
 - adb on redroid gives a root shell in a privileged container. Android devices therefore require adb authentication: users add their `~/.android/adbkey.pub` under **Profile → ADB keys**, and only those keys can connect to devices they create afterwards. Public ADB exposure is still off by default (**Settings → Allow public ADB**); prefer Tailscale exposure or an allowlist.
 - Templates with `local:` images (e.g. Windows golden images: `*.qcow2` for libvirt and Proxmox, `*.vhdx` for Hyper-V; the file name is per driver) are only scheduled on nodes that report that image;
