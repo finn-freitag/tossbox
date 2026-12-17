@@ -149,15 +149,18 @@ func (s *Service) ExportBackup(ctx context.Context, p Principal, id, backupID st
 
 // applyBackupReports handles node-reported backups beyond their state:
 // export progress and failures (hooks).
-func (s *Service) applyBackupReports(ctx context.Context, d *store.Device, in []*agentv1.BackupStatus) {
+func (s *Service) applyBackupReports(ctx context.Context, d *store.Device, in []*agentv1.BackupStatus) (pruned bool) {
 	turnedReady := false
 	defer func() {
-		// A scheduled backup finished: now the older ones may rotate out.
+		// A scheduled backup finished: now the older ones may rotate out
+		// (the node must be told to drop them).
 		if turnedReady {
 			if d2, err := s.store.GetDevice(ctx, d.ID); err == nil {
-				if err := s.pruneScheduled(ctx, d2); err != nil {
+				n, err := s.pruneScheduled(ctx, d2)
+				if err != nil {
 					s.log.Warn("prune scheduled backups", "device", d.ID, "err", err)
 				}
+				pruned = n > 0
 			}
 		}
 	}()
@@ -197,6 +200,7 @@ func (s *Service) applyBackupReports(ctx context.Context, d *store.Device, in []
 			s.moveExportFailed(ctx, d.ID, old.Export.ArtifactID, p.Error)
 		}
 	}
+	return false
 }
 
 // ---------------------------------------------------------------- off-node backups API

@@ -21,8 +21,10 @@ func appliedResources(r *agentv1.Resources) *model.Resources {
 // device's node (d is the state before the report). It returns true if
 // the device's spec must be sent again.
 func (s *Service) applyStatusV09(ctx context.Context, d *store.Device, st *agentv1.DeviceStatus, state string) bool {
-	s.applyBackupReports(ctx, d, st.GetBackups())
-	push := s.applyCaptureReports(ctx, d, st.GetImageCaptures())
+	push := s.applyBackupReports(ctx, d, st.GetBackups())
+	if s.applyCaptureReports(ctx, d, st.GetImageCaptures()) {
+		push = true
+	}
 	if len(st.GetTokenRejectedArtifacts()) > 0 && s.handleRejectedTokens(ctx, d.ID, d.NodeID, st.GetTokenRejectedArtifacts()) {
 		push = true
 	}

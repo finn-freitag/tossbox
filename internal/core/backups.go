@@ -365,7 +365,8 @@ func (s *Service) scheduledBackup(ctx context.Context, d *store.Device) error {
 		return err
 	}
 	s.log.Info("scheduled backup requested", "device", d.ID, "hostname", d.Hostname, "backup", b.ID)
-	return s.pruneScheduled(ctx, d)
+	_, err := s.pruneScheduled(ctx, d)
+	return err
 }
 
 // scheduledPrune picks the scheduled backups to delete: failed ones, and
@@ -398,12 +399,15 @@ func scheduledPrune(d *store.Device, keep int) []store.Backup {
 	return out
 }
 
-// pruneScheduled rotates scheduled backups (and their off-node copies).
-func (s *Service) pruneScheduled(ctx context.Context, d *store.Device) error {
+// pruneScheduled rotates scheduled backups (and their off-node copies) and
+// returns how many it deleted.
+func (s *Service) pruneScheduled(ctx context.Context, d *store.Device) (int, error) {
+	n := 0
 	for _, x := range scheduledPrune(d, d.BackupKeep) {
 		if err := s.store.DeleteBackup(ctx, d.ID, x.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
-			return err
+			return n, err
 		}
+		n++
 		// Rotating backups rotate off the node as well.
 		if x.Export != nil {
 			if a, err := s.store.GetArtifact(ctx, x.Export.ArtifactID); err == nil {
@@ -411,7 +415,7 @@ func (s *Service) pruneScheduled(ctx context.Context, d *store.Device) error {
 			}
 		}
 	}
-	return nil
+	return n, nil
 }
 
 // backupStatuses converts node-reported backup states.
